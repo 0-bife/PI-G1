@@ -7,6 +7,14 @@ export interface ContactRecord extends RowDataPacket {
   nome: string | null;
   telefone: string;
   email: string | null;
+  bloqueado: boolean;
+}
+
+function normalizeContact(row: ContactRecord): ContactRecord {
+  return {
+    ...row,
+    bloqueado: Boolean(row.bloqueado),
+  };
 }
 
 export interface LabelRecord extends RowDataPacket {
@@ -21,19 +29,28 @@ export class ContactService {
   async listContacts(page: number, limit: number): Promise<{ data: ContactRecord[]; page: number; limit: number }> {
     const offset = (page - 1) * limit;
     const [rows] = await this.db.execute<ContactRecord[]>(
-      `SELECT id_contato, cadastrado_em, nome, telefone, email
+      `SELECT id_contato, cadastrado_em, nome, telefone, email, bloqueado
        FROM CONTATO ORDER BY id_contato DESC LIMIT ${limit} OFFSET ${offset}`,
     );
-    return { data: rows, page, limit };
+    return { data: rows.map(normalizeContact), page, limit };
   }
 
   async getContact(phone: string): Promise<ContactRecord | null> {
     const [rows] = await this.db.execute<ContactRecord[]>(
-      `SELECT id_contato, cadastrado_em, nome, telefone, email
+      `SELECT id_contato, cadastrado_em, nome, telefone, email, bloqueado
        FROM CONTATO WHERE telefone = ? LIMIT 1`,
       [phone],
     );
-    return rows[0] ?? null;
+    return rows[0] ? normalizeContact(rows[0]) : null;
+  }
+
+  async setContactBlocked(phone: string, blocked: boolean): Promise<boolean> {
+    if (!(await this.getContact(phone))) return false;
+    await this.db.execute(
+      'UPDATE CONTATO SET bloqueado = ? WHERE telefone = ?',
+      [blocked, phone],
+    );
+    return true;
   }
 
   async createContact(input: { phone: string; name: string | null; email: string | null }): Promise<ContactRecord> {

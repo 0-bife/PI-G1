@@ -21,6 +21,128 @@ export interface MetaUpdateBusinessProfileInput {
   vertical?: string;
 }
 
+export interface MetaBlockUserInput {
+  user?: string;
+  user_id?: string;
+}
+
+export interface MetaBlockedUserEntry {
+  input: string;
+  wa_id?: string;
+  user_id?: string;
+}
+
+export interface MetaBlockFailureError {
+  code?: number;
+  message?: string;
+  details?: string;
+}
+
+export interface MetaFailedBlockUserEntry {
+  input: string;
+  errors: MetaBlockFailureError[];
+}
+
+export interface MetaBlockUsersResult {
+  addedUsers: MetaBlockedUserEntry[];
+  removedUsers: MetaBlockedUserEntry[];
+  failedUsers: MetaFailedBlockUserEntry[];
+}
+
+export interface MetaBlockedUsersListItem {
+  messaging_product: string;
+  wa_id?: string;
+  user_id?: string;
+}
+
+export interface MetaBlockedUsersPage {
+  data: MetaBlockedUsersListItem[];
+  paging?: {
+    cursors?: {
+      after?: string;
+      before?: string;
+    };
+  };
+}
+
+export interface DownloadedMedia {
+  buffer: Buffer;
+  mimeType: string;
+  sha256?: string;
+}
+
+export class MetaBlockUsersError extends Error {
+  readonly statusCode: number;
+  readonly providerCode: number | null;
+  readonly perUserCode: number | null;
+
+  constructor(
+    message: string,
+    options: { statusCode: number; providerCode?: number | null; perUserCode?: number | null },
+  ) {
+    super(message);
+    this.name = 'MetaBlockUsersError';
+    this.statusCode = options.statusCode;
+    this.providerCode = options.providerCode ?? null;
+    this.perUserCode = options.perUserCode ?? null;
+  }
+
+  get effectiveCode(): number | null {
+    return this.perUserCode ?? this.providerCode;
+  }
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeBlockEntries(entries: unknown): MetaBlockedUserEntry[] {
+  if (!Array.isArray(entries)) return [];
+  const list: MetaBlockedUserEntry[] = [];
+  for (const item of entries) {
+    if (!isObjectRecord(item) || typeof item.input !== 'string') continue;
+    list.push({
+      input: item.input,
+      ...(typeof item.wa_id === 'string' ? { wa_id: item.wa_id } : {}),
+      ...(typeof item.user_id === 'string' ? { user_id: item.user_id } : {}),
+    });
+  }
+  return list;
+}
+
+function normalizeFailedEntries(entries: unknown): MetaFailedBlockUserEntry[] {
+  if (!Array.isArray(entries)) return [];
+  const list: MetaFailedBlockUserEntry[] = [];
+  for (const item of entries) {
+    if (!isObjectRecord(item) || typeof item.input !== 'string') continue;
+    const rawErrors = Array.isArray(item.errors) ? item.errors : [];
+    const errors: MetaBlockFailureError[] = rawErrors
+      .filter(isObjectRecord)
+      .map((err) => ({
+        ...(Number.isInteger(err.code) ? { code: Number(err.code) } : {}),
+      }));
+    list.push({ input: item.input, errors });
+  }
+  return list;
+}
+
+function validateBlockUsersPayload(users: MetaBlockUserInput[]): Array<{ user?: string; user_id?: string }> {
+  if (!Array.isArray(users) || users.length < 1 || users.length > 1000) {
+    throw new Error('block_users must include between 1 and 1000 users.');
+  }
+  return users.map((entry) => {
+    const hasPhone = typeof entry.user === 'string' && entry.user.trim().length > 0;
+    const hasBsuid = typeof entry.user_id === 'string' && entry.user_id.trim().length > 0;
+    if (!hasPhone && !hasBsuid) {
+      throw new Error('Each block_users item requires user or user_id.');
+    }
+    return {
+      ...(hasPhone ? { user: entry.user!.trim() } : {}),
+      ...(hasBsuid ? { user_id: entry.user_id!.trim() } : {}),
+    };
+  });
+}
+
 export class WhatsAppClient {
   readonly accessToken: string;
   readonly phoneNumberId: string;
@@ -267,13 +389,139 @@ export class WhatsAppClient {
     return messageId;
   }
 
-  async downloadMedia(mediaId: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  private async mutateBlockList(
+    method: 'POST' | 'DELETE',
+    users: MetaBlockUserInput[],
+  ): Promise<MetaBlockUsersResult> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+    const normalizedUsers = validateBlockUsersPayload(users);
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/block_users`,
+      {
+        method,
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          block_users: normalizedUsers,
+        }),
+      },
+    );
+
+    const result: unknown = await response.json().catch(() => null);
+    const bodyObj = isObjectRecord(result) ? result : {};
+    const blockObj = isObjectRecord(bodyObj.block_users) ? bodyObj.block_users : {};
+    const addedUsers = normalizeBlockEntries(blockObj.added_users);
+    const removedUsers = normalizeBlockEntries(blockObj.removed_users);
+    const failedUsers = normalizeFailedEntries(blockObj.failed_users);
+    const providerError = isObjectRecord(bodyObj.error) ? bodyObj.error : null;
+    const providerCode = providerError && Number.isInteger(providerError.code)
+      ? Number(providerError.code)
+      : null;
+    const perUserCode = failedUsers[0]?.errors?.[0]?.code ?? null;
+
+    if (!response.ok || failedUsers.length > 0) {
+      throw new MetaBlockUsersError(
+        method === 'POST'
+          ? 'WhatsApp API rejected blocking one or more users.'
+          : 'WhatsApp API rejected unblocking one or more users.',
+        {
+          statusCode: response.ok ? 400 : response.status,
+          providerCode,
+          perUserCode,
+        },
+      );
+    }
+
+    return { addedUsers, removedUsers, failedUsers };
+  }
+
+  async blockUsers(users: MetaBlockUserInput[]): Promise<MetaBlockUsersResult> {
+    return this.mutateBlockList('POST', users);
+  }
+
+  async unblockUsers(users: MetaBlockUserInput[]): Promise<MetaBlockUsersResult> {
+    return this.mutateBlockList('DELETE', users);
+  }
+
+  async getBlockedUsers(options: {
+    limit?: number;
+    after?: string;
+    before?: string;
+  } = {}): Promise<MetaBlockedUsersPage> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.after) params.set('after', options.after);
+    if (options.before) params.set('before', options.before);
+    const qs = params.toString();
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/block_users${qs ? `?${qs}` : ''}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+      },
+    );
+
+    if (!response.ok) {
+      const result: unknown = await response.json().catch(() => null);
+      const bodyObj = isObjectRecord(result) ? result : {};
+      const providerError = isObjectRecord(bodyObj.error) ? bodyObj.error : null;
+      const providerCode = providerError && Number.isInteger(providerError.code)
+        ? Number(providerError.code)
+        : null;
+      throw new MetaBlockUsersError('WhatsApp API rejected fetching blocked users.', {
+        statusCode: response.status,
+        providerCode,
+      });
+    }
+
+    const payload: unknown = await response.json().catch(() => ({}));
+    const bodyObj = isObjectRecord(payload) ? payload : {};
+    const rawData = Array.isArray(bodyObj.data) ? bodyObj.data : [];
+    const data: MetaBlockedUsersListItem[] = rawData
+      .filter(isObjectRecord)
+      .map((item) => ({
+        messaging_product: typeof item.messaging_product === 'string' ? item.messaging_product : 'whatsapp',
+        ...(typeof item.wa_id === 'string' ? { wa_id: item.wa_id } : {}),
+        ...(typeof item.user_id === 'string' ? { user_id: item.user_id } : {}),
+      }));
+
+    const pagingObj = isObjectRecord(bodyObj.paging) ? bodyObj.paging : undefined;
+    const cursorsObj = pagingObj && isObjectRecord(pagingObj.cursors) ? pagingObj.cursors : undefined;
+
+    return {
+      data,
+      ...(cursorsObj
+        ? {
+          paging: {
+            cursors: {
+              ...(typeof cursorsObj.after === 'string' ? { after: cursorsObj.after } : {}),
+              ...(typeof cursorsObj.before === 'string' ? { before: cursorsObj.before } : {}),
+            },
+          },
+        }
+        : {}),
+    };
+  }
+
+  async downloadMedia(mediaId: string): Promise<DownloadedMedia> {
     if (!this.accessToken || !this.graphApiVersion) {
       throw new Error('WhatsApp API credentials are not configured.');
     }
 
     const metaResponse = await this.fetch(
-      `https://graph.facebook.com/${this.graphApiVersion}/${encodeURIComponent(mediaId)}`,
+      `https://graph.facebook.com/${this.graphApiVersion}/${encodeURIComponent(mediaId.trim())}`,
       {
         headers: { Authorization: `Bearer ${this.accessToken}` },
       },
@@ -294,9 +542,10 @@ export class WhatsAppClient {
       throw error;
     }
 
-    const metaJson = await metaResponse.json().catch(() => null);
-    const mediaUrl = metaJson?.url;
-    if (typeof mediaUrl !== 'string' || !mediaUrl) {
+    const metaJson: unknown = await metaResponse.json().catch(() => null);
+    const metaObj = isObjectRecord(metaJson) ? metaJson : null;
+    const mediaUrl = typeof metaObj?.url === 'string' ? metaObj.url : '';
+    if (!mediaUrl) {
       throw new Error('WhatsApp API did not return a media URL.');
     }
 
@@ -315,11 +564,12 @@ export class WhatsAppClient {
 
     const arrayBuffer = await fileResponse.arrayBuffer();
     const mimeType = fileResponse.headers.get('content-type')
-      || (typeof metaJson?.mime_type === 'string' ? metaJson.mime_type : 'application/octet-stream');
+      || (typeof metaObj?.mime_type === 'string' ? metaObj.mime_type : 'application/octet-stream');
 
     return {
       buffer: Buffer.from(arrayBuffer),
       mimeType,
+      ...(typeof metaObj?.sha256 === 'string' ? { sha256: metaObj.sha256 } : {}),
     };
   }
 

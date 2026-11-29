@@ -35,6 +35,7 @@ export interface Conversation {
   telefone: string;
   nome: string | null;
   email?: string | null;
+  bloqueado?: boolean;
   criada_em: string;
   ultima_mensagem_em: string | null;
   atendimento_aberto?: {
@@ -80,6 +81,7 @@ export interface Contact {
   nome: string | null;
   telefone: string;
   email: string | null;
+  bloqueado?: boolean;
 }
 
 export interface Label {
@@ -118,12 +120,14 @@ interface Page<T> {
 interface ApiErrorBody {
   error?: string;
   message?: string;
+  code?: string;
 }
 
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -181,10 +185,15 @@ async function request<T>(
       404: 'O recurso ou a conversa não foi encontrado.',
       409: payload?.error ?? 'Conflito no atendimento. Atualize a conversa e tente novamente.',
       413: payload?.error ?? 'O arquivo excede o tamanho máximo permitido.',
-      502: 'A integração com o WhatsApp/Meta está indisponível no momento.',
-      503: 'A integração com o WhatsApp/Meta está indisponível no momento.',
+      429: payload?.error ?? 'Limite de requisições atingido na API da Meta. Aguarde e tente novamente.',
+      502: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
+      503: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
     };
-    throw new ApiError(messages[response.status] ?? payload?.error ?? `Erro na requisição (${response.status}).`, response.status);
+    throw new ApiError(
+      messages[response.status] ?? payload?.error ?? `Erro na requisição (${response.status}).`,
+      response.status,
+      payload?.code,
+    );
   }
 
   return body as T;
@@ -345,6 +354,72 @@ export function getConversationLabels(id: number): Promise<{ data: Label[] }> {
 
 export function addConversationLabel(id: number, etiquetaId: number): Promise<void> {
   return request<void>(`/api/conversas/${id}/etiquetas/${etiquetaId}`, { method: 'PUT' });
+}
+
+export interface BlockConversationResult {
+  id_conversa: number;
+  telefone: string;
+  wa_id: string | null;
+  bloqueado: boolean;
+  atendimento_encerrado_id: number | null;
+}
+
+export function blockConversationUser(conversationId: number): Promise<{ data: BlockConversationResult }> {
+  return request<{ data: BlockConversationResult }>(`/api/conversas/${conversationId}/bloquear`, {
+    method: 'POST',
+  });
+}
+
+export function unblockConversationUser(conversationId: number): Promise<void> {
+  return request<void>(`/api/conversas/${conversationId}/bloquear`, {
+    method: 'DELETE',
+  });
+}
+
+export type BlockFailureReason = 'fora_janela_24h' | 'nao_configurado' | 'erro_meta';
+
+export async function exportConversationPdf(
+  conversationId: number,
+  motivoFalhaBloqueio?: BlockFailureReason,
+): Promise<{ blob: Blob; filename: string }> {
+  const headers = new Headers();
+  const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  const qs = motivoFalhaBloqueio
+    ? `?${new URLSearchParams({ motivoFalhaBloqueio }).toString()}`
+    : '';
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/conversas/${conversationId}/exportar/pdf${qs}`, {
+      method: 'GET',
+      headers,
+    });
+  } catch {
+    throw new ApiError('Não foi possível conectar à API para exportar o PDF.', 0);
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) handleUnauthorized();
+    let payload: ApiErrorBody | undefined;
+    try {
+      payload = (await response.json()) as ApiErrorBody;
+    } catch {
+      payload = undefined;
+    }
+    throw new ApiError(
+      payload?.error ?? `Não foi possível exportar o PDF da conversa (${response.status}).`,
+      response.status,
+      payload?.code,
+    );
+  }
+
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match?.[1] || `denuncia-conversa-${conversationId}.pdf`;
+  const blob = await response.blob();
+  return { blob, filename };
 }
 
 export function getBusinessSettings(): Promise<{ data: BusinessSettings }> {

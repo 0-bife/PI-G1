@@ -83,7 +83,7 @@ function createWebhookHarness(options: {
     const trimmed = sql.trim();
 
     if (trimmed.startsWith('INSERT INTO CONTATO')) return [{ insertId: 1 }, []];
-    if (trimmed.includes('SELECT id_contato FROM CONTATO')) return [[{ id_contato: 1 }], []];
+    if (trimmed.includes('FROM CONTATO WHERE telefone = ?')) return [[{ id_contato: 1, bloqueado: false }], []];
     if (trimmed.startsWith('INSERT INTO CONVERSA')) return [{ insertId: 10 }, []];
     if (trimmed.includes('SELECT id_conversa FROM CONVERSA')) return [[{ id_conversa: 10 }], []];
 

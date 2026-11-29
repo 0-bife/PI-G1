@@ -155,6 +155,7 @@ test('contact creation permits a phone-only profile', async () => {
     telefone: phone,
     nome: null,
     email: null,
+    bloqueado: false,
   });
 });
 
@@ -376,6 +377,7 @@ test('conversation search returns contact and message targets', async () => {
         telefone: '+15551234567',
         nome: 'Maria',
         email: null,
+        bloqueado: false,
         ultima_mensagem_em: '2026-01-02 11:00:00',
         atendimento_aberto: null,
       }],

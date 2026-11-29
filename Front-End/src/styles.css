@@ -2796,3 +2796,235 @@ th {
   display: grid;
   place-items: center;
 }
+
+/* Denúncia, bloqueio via API Meta e exportação legal em PDF */
+.api-notice {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #ecfdf3;
+  border: 1px solid #abefc6;
+  color: #067647;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.conversation-item-row {
+  display: flex;
+  align-items: stretch;
+  border-top: 1px solid #eeeadd;
+  position: relative;
+}
+
+.conversation-item-row:hover,
+.conversation-item-row.selected {
+  background: #eef0e9;
+}
+
+.conversation-item-row.selected {
+  box-shadow: inset 3px 0 var(--accent-dark);
+}
+
+.conversation-item-row > .conversation-item {
+  border-top: 0;
+  box-shadow: none;
+  flex: 1;
+  min-width: 0;
+  padding-right: 8px;
+}
+
+.conversation-item-row > .conversation-item:hover,
+.conversation-item-row > .conversation-item.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+.report-list-btn {
+  border: 0;
+  background: transparent;
+  color: #9a5b55;
+  width: 38px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  border-radius: 8px;
+  margin: 8px 8px 8px 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.report-list-btn:hover:not(:disabled) {
+  background: #fee4e2;
+  color: #b42318;
+}
+
+.report-list-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chat-actions .report-head-btn {
+  width: auto;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-actions .report-head-btn:hover:not(:disabled) {
+  background: #fee4e2;
+}
+
+.chat-actions .report-head-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.chat-head-name {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.blocked-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3f2;
+  border: 1px solid #fecdca;
+  color: #b42318;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.blocked-inline,
+.blocked-inline-pill {
+  color: #b42318 !important;
+  font-weight: 700;
+  font-size: 11px !important;
+}
+
+.blocked-inline-pill {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 !important;
+}
+
+.legal-actions {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.legal-pdf-btn,
+.unblock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.report-dialog {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 0;
+  max-width: 440px;
+  width: calc(100% - 32px);
+  background: #fffefa;
+  color: var(--ink);
+  box-shadow: 0 20px 48px rgba(31, 42, 68, 0.22);
+}
+
+.report-dialog::backdrop {
+  background: rgba(24, 30, 44, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.report-dialog-content {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.report-dialog-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: #fef3f2;
+  border: 1px solid #fecdca;
+  color: #b42318;
+  display: grid;
+  place-items: center;
+}
+
+.report-dialog-content h3 {
+  margin: 2px 0 0;
+  font-size: 19px;
+  color: var(--ink);
+}
+
+.report-dialog-target {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.report-dialog-copy {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.report-dialog-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.danger-btn {
+  border: 1px solid #b42318;
+  background: #b42318;
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 9px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: #912018;
+  border-color: #912018;
+}
+
+.danger-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .chat-actions .report-head-btn span {
+    display: none;
+  }
+  .chat-actions .report-head-btn {
+    padding: 0 9px;
+  }
+}

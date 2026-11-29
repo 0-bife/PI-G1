@@ -341,6 +341,10 @@ Resposta `200`:
 | `GET /api/conversas/:id/etiquetas` | Autenticado | Lista etiquetas comuns da conversa. |
 | `PUT /api/conversas/:id/etiquetas/:etiquetaId` | Atendente/admin | Associa etiqueta comum; idempotente. |
 | `DELETE /api/conversas/:id/etiquetas/:etiquetaId` | Atendente/admin | Remove a associação. |
+| `POST /api/conversas/:id/bloquear` | Atendente atribuído/admin | Bloqueia o remetente (`CONTATO.telefone`) via Block Users API da Meta (`POST /<API_VERSION>/<PHONE_NUMBER_ID>/block_users`), marca `CONTATO.bloqueado = TRUE`, encerra eventual atendimento aberto e grava auditoria em `ANOTACAO_INTERNA`. Fora da janela de 24h da Meta (`131047`) retorna `409`. |
+| `DELETE /api/conversas/:id/bloquear` | Admin | Desbloqueia o remetente na Meta (`DELETE /<API_VERSION>/<PHONE_NUMBER_ID>/block_users`), atualiza `CONTATO.bloqueado = FALSE` e registra auditoria interna; retorna `204`. |
+| `GET /api/whatsapp/bloqueados?limit=20&after=...&before=...` | Admin | Lista números bloqueados diretamente na conta WhatsApp Business pela API da Meta. |
+| `GET /api/conversas/:id/exportar/pdf` | Atendente atribuído/admin | Gera relatório técnico integral da conversa em `application/pdf` para fins legais, com `wamid`, histórico de status, timestamps UTC + fuso local, imagens incorporadas (quando disponíveis via `referencia_midia`) e hash SHA-256 de integridade. |
 
 Mensagem recebida reabre o fluxo criando novo atendimento se o anterior estiver encerrado. Não reabrir o mesmo registro. Listagens mostram todos os responsáveis ativos; destaque visual usa maior `iniciada_em` e, em empate, maior `id_atribuicao`.
 
@@ -411,6 +415,7 @@ Para todos os itens `statuses[]`: localizar mensagem pelo ID externo, atualizar 
 | Tabela/coluna | Requisito de esquema |
 | --- | --- |
 | `CONTATO.telefone` | `NOT NULL UNIQUE`, normalizado em E.164. `id_contato` pode permanecer como PK interna; telefone é identificador natural/de negócio para busca e upsert. |
+| `CONTATO.bloqueado` | `BOOLEAN NOT NULL DEFAULT FALSE`; reflete o bloqueio do contato na conta WhatsApp Business (Meta). Em bancos já existentes, aplique `../BD/migracao_contato_bloqueado.sql`. Contatos com `bloqueado = TRUE` recusam novos envios com `409`. |
 | `CONVERSA.FK_CONTATO_id_contato` | `NOT NULL UNIQUE` para garantir no máximo uma conversa persistente por contato. |
 | `ATENDIMENTO` | Remover `CONVERSA.FK_ATENDIMENTO_id_atendimento`; adicionar `ATENDIMENTO.FK_CONVERSA_id_conversa NOT NULL` indexada, permitindo vários ciclos por conversa. Garantir um atendimento aberto por conversa via transação/bloqueio na aplicação. |
 | `MENSAGEM.FK_CONVERSA_id_conversa` | `NOT NULL` e FK; permite várias mensagens em cada conversa. |
