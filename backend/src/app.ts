@@ -9,12 +9,14 @@ import {
 import { ContactService } from './contact-service.js';
 import { ConversationService } from './conversation-service.js';
 import { createAnalyticsRouter } from './analytics-routes.js';
+import multer from 'multer';
 import {
   ContactBlockedError,
   MessageConversationNotFoundError,
   MessageService,
   WhatsAppDeliveryError,
-  assignByRotation
+  assignByRotation,
+  resolveMediaAttachmentType,
 } from './message-service.js';
 import { MetaBlockUsersError, WhatsAppClient } from './whatsapp.js';
 import { PdfExportService, type BlockAttemptStatusNote } from './pdf-export-service.js';
@@ -69,6 +71,27 @@ function errorInfo(error: unknown): { status?: number; code?: string; message?: 
     message: typeof error.message === 'string' ? error.message : undefined,
     type: typeof error.type === 'string' ? error.type : undefined,
   };
+}
+
+const mediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 16 * 1024 * 1024, // 16 MB (teto máximo da Meta para vídeo/áudio)
+    files: 1,
+  },
+});
+
+function handleMediaUpload(req: Request, res: Response, next: (err?: unknown) => void) {
+  mediaUpload.single('arquivo')(req, res, (err: unknown) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'O arquivo excede o limite máximo de 16 MB.' });
+      }
+      return res.status(400).json({ error: 'Upload de arquivo inválido.' });
+    }
+    if (err) return next(err);
+    return next();
+  });
 }
 
 export function createApp(
@@ -745,6 +768,91 @@ export function createApp(
       logger.error('WhatsApp message processing failed.', { code: errorInfo(error).code || 'INTERNAL_ERROR' });
       return res.status(500).json({ error: 'Failed to send message.' });
     }
+  });
+  app.post(
+    '/api/conversas/:id/mensagens/midia',
+    async (req: Request, _res: Response, next) => {
+      const conversationId = positiveInteger(req.params.id, 'id');
+      await assertConversationAccess(req, conversationId);
+      return next();
+    },
+    handleMediaUpload,
+    async (req: Request, res: Response) => {
+      const conversationId = positiveInteger(req.params.id, 'id');
+      if (!whatsappClient.accessToken || !whatsappClient.phoneNumberId || !whatsappClient.graphApiVersion) {
+        return res.status(503).json({ error: 'WhatsApp sending is not configured.' });
+      }
+      const userId = req.authenticatedUser?.id_usuario;
+      if (!userId) throw new AuthenticationError();
+
+      const file = req.file;
+      if (!file) {
+        throw new RequestValidationError('Selecione um arquivo de imagem, vídeo ou áudio.');
+      }
+
+      const body = isRecord(req.body) ? req.body : {};
+      const { mediaType, mimeType } = resolveMediaAttachmentType(file.mimetype, body.tipo);
+      const caption = typeof body.legenda === 'string' ? body.legenda : null;
+
+      try {
+        const data = await messages.sendMedia({
+          conversationId,
+          userId,
+          mediaType,
+          fileBuffer: file.buffer,
+          mimeType,
+          filename: file.originalname || `${mediaType}`,
+          caption,
+        });
+        return res.status(202).json({ data });
+      } catch (error) {
+        if (error instanceof MessageConversationNotFoundError) {
+          return res.status(404).json({ error: 'Conversation not found.' });
+        }
+        if (error instanceof WhatsAppDeliveryError) {
+          return res.status(502).json({ error: 'WhatsApp provider rejected the media message.' });
+        }
+        const details = errorInfo(error);
+        if (details.status === 400) return res.status(400).json({ error: details.message });
+        logger.error('WhatsApp media message processing failed.', { code: details.code || 'INTERNAL_ERROR' });
+        return res.status(500).json({ error: 'Failed to send media message.' });
+      }
+    },
+  );
+
+  app.get('/api/mensagens/:id/midia', async (req: Request, res: Response) => {
+    const id = positiveInteger(req.params.id, 'id');
+    const message = await messages.getMessage(id);
+    if (!message) return res.status(404).json({ error: 'Message not found.' });
+    await assertConversationAccess(req, message.FK_CONVERSA_id_conversa);
+
+    if (!message.referencia_midia) {
+      return res.status(404).json({ error: 'Message has no media attachment.' });
+    }
+    if (!whatsappClient.accessToken || !whatsappClient.graphApiVersion) {
+      return res.status(503).json({ error: 'WhatsApp media download is not configured.' });
+    }
+
+    try {
+      const { buffer, mimeType } = await whatsappClient.downloadMedia(message.referencia_midia);
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(buffer);
+    } catch (error) {
+        const details = isRecord(error) ? error : {};
+        const statusCode = typeof details.statusCode === 'number' ? details.statusCode : null;
+        if (details.stage === 'metadata' && (statusCode === 400 || statusCode === 404 || statusCode === 410)) {
+          return res.status(404).json({ error: 'Media is no longer available on WhatsApp.' });
+        }
+        logger.error('WhatsApp media download failed.', {
+          stage: typeof details.stage === 'string' ? details.stage : null,
+          statusCode,
+          providerCode: typeof details.providerCode === 'number' ? details.providerCode : null,
+          providerSubcode: typeof details.providerSubcode === 'number' ? details.providerSubcode : null,
+        });
+        return res.status(502).json({ error: 'Failed to download media from WhatsApp.' });
+      }
   });
   app.get('/api/mensagens/:id/status', async (req: Request, res: Response) => {
     const id = positiveInteger(req.params.id, 'id');

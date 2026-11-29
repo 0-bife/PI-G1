@@ -9,6 +9,59 @@ import type { WhatsAppClient } from './whatsapp.js';
 const DUPLICATE_ENTRY = 'ER_DUP_ENTRY';
 const STATUS_RANK: Record<string, number> = { pending: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
 
+export type MediaAttachmentType = 'image' | 'video' | 'audio';
+
+const MIME_ALIASES: Record<string, string> = {
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/x-aac': 'audio/aac',
+  'application/ogg': 'audio/ogg',
+};
+
+const MEDIA_RULES: Record<MediaAttachmentType, { mimeTypes: Set<string>; maxBytes: number; label: string }> = {
+  image: {
+    mimeTypes: new Set(['image/jpeg', 'image/png']),
+    maxBytes: 5 * 1024 * 1024,
+    label: 'Imagens devem ser JPEG ou PNG com no máximo 5 MB.',
+  },
+  video: {
+    mimeTypes: new Set(['video/mp4', 'video/3gpp']),
+    maxBytes: 16 * 1024 * 1024,
+    label: 'Vídeos devem ser MP4 ou 3GP com no máximo 16 MB.',
+  },
+  audio: {
+    mimeTypes: new Set(['audio/aac', 'audio/mp4', 'audio/mpeg', 'audio/amr', 'audio/ogg']),
+    maxBytes: 16 * 1024 * 1024,
+    label: 'Áudios devem ser AAC, MP4/M4A, MP3, AMR ou OGG (Opus) com no máximo 16 MB.',
+  },
+};
+
+export function normalizeMediaMimeType(rawMime: string): string {
+  const base = rawMime.split(';')[0].trim().toLowerCase();
+  return MIME_ALIASES[base] ?? base;
+}
+
+export function resolveMediaAttachmentType(
+  rawMime: string,
+  requestedType?: unknown,
+): { mediaType: MediaAttachmentType; mimeType: string } {
+  const mimeType = normalizeMediaMimeType(rawMime);
+  const detected = (Object.keys(MEDIA_RULES) as MediaAttachmentType[]).find((type) =>
+    MEDIA_RULES[type].mimeTypes.has(mimeType),
+  );
+  if (!detected) {
+    throw Object.assign(
+      new Error('Formato de arquivo não suportado. Use JPEG/PNG (imagem), MP4/3GP (vídeo) ou MP3/OGG/M4A/AAC/AMR (áudio).'),
+      { status: 400 },
+    );
+  }
+  if (requestedType !== undefined && requestedType !== '' && requestedType !== detected) {
+    throw Object.assign(new Error(`O arquivo enviado não corresponde ao tipo "${String(requestedType)}".`), { status: 400 });
+  }
+  return { mediaType: detected, mimeType };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -531,6 +584,171 @@ export class MessageService {
       FK_USUARIO_id_usuario: userId,
       conteudo: text,
       tipo: 'text',
+      origem: 'usuario',
+      status: finalStatus,
+    };
+  }
+
+  async sendMedia({
+    phone,
+    conversationId,
+    userId,
+    mediaType,
+    fileBuffer,
+    mimeType,
+    filename,
+    caption,
+  }: {
+    phone?: string;
+    conversationId?: number;
+    userId: number;
+    mediaType: MediaAttachmentType;
+    fileBuffer: Buffer;
+    mimeType: string;
+    filename: string;
+    caption?: string | null;
+  }) {
+    if ((phone === undefined) === (conversationId === undefined)) {
+      throw new Error('Exactly one of phone or conversationId is required.');
+    }
+
+    const rule = MEDIA_RULES[mediaType];
+    const cleanMime = normalizeMediaMimeType(mimeType);
+    if (!rule || !rule.mimeTypes.has(cleanMime)) {
+      throw Object.assign(new Error(rule?.label ?? 'Tipo de mídia inválido.'), { status: 400 });
+    }
+    if (!fileBuffer.length || fileBuffer.length > rule.maxBytes) {
+      throw Object.assign(new Error(rule.label), { status: 400 });
+    }
+
+    const cleanCaption = typeof caption === 'string' && caption.trim() ? caption.trim() : null;
+    if (cleanCaption !== null && mediaType === 'audio') {
+      throw Object.assign(new Error('Mensagens de áudio não suportam legenda no WhatsApp.'), { status: 400 });
+    }
+    if (cleanCaption !== null && [...cleanCaption].length > 1024) {
+      throw Object.assign(new Error('A legenda deve ter no máximo 1024 caracteres.'), { status: 400 });
+    }
+
+    const pending = await inTransaction(this.db, async (connection) => {
+      let targetPhone = phone;
+      let targetConversationId: number;
+      if (conversationId !== undefined) {
+        const [conversations] = await connection.execute<RowDataPacket[]>(
+          `SELECT v.id_conversa, c.telefone
+           FROM CONVERSA v JOIN CONTATO c ON c.id_contato = v.FK_CONTATO_id_contato
+           WHERE v.id_conversa = ? FOR UPDATE`,
+          [conversationId],
+        );
+        if (!conversations.length) throw new MessageConversationNotFoundError();
+        targetConversationId = Number(conversations[0].id_conversa);
+        targetPhone = String(conversations[0].telefone);
+      } else {
+        if (!targetPhone) throw new Error('A phone number is required.');
+        ({ conversationId: targetConversationId } = await ensureContactConversation(connection, targetPhone));
+      }
+      if (!targetPhone) throw new Error('The conversation has no contact phone number.');
+
+      const { attendanceId } = await ensureOpenAttendance(connection, targetConversationId);
+      const [result] = await connection.execute<ResultSetHeader>(
+        `INSERT INTO MENSAGEM
+           (data_hora, conteudo, origem, status, referencia_midia, tipo, FK_CONVERSA_id_conversa, FK_USUARIO_id_usuario)
+         VALUES (UTC_TIMESTAMP(), ?, 'usuario', 'pending', NULL, ?, ?, ?)`,
+        [cleanCaption, mediaType, targetConversationId, userId],
+      );
+      await insertStatusHistory(
+        connection,
+        result.insertId,
+        'pending',
+        mysqlDateTime(new Date()),
+      );
+      return {
+        messageId: result.insertId,
+        conversationId: targetConversationId,
+        attendanceId,
+        phone: targetPhone,
+      };
+    });
+
+    let mediaId: string | null = null;
+    let providerMessageId: string;
+    try {
+      mediaId = await this.whatsappClient.uploadMedia(fileBuffer, cleanMime, filename);
+      await this.db.execute(
+        'UPDATE MENSAGEM SET referencia_midia = ? WHERE id_mensagem = ?',
+        [mediaId, pending.messageId],
+      );
+      providerMessageId = await this.whatsappClient.sendMediaMessage(
+        pending.phone,
+        mediaType,
+        mediaId,
+        cleanCaption,
+      );
+    } catch (error) {
+      const details = isRecord(error) ? error : {};
+      this.logger.error('WhatsApp provider rejected outgoing media message.', {
+        httpStatus: Number.isInteger(details.statusCode) ? details.statusCode : null,
+        providerCode: Number.isInteger(details.providerCode) ? details.providerCode : null,
+        providerSubcode: Number.isInteger(details.providerSubcode) ? details.providerSubcode : null,
+        networkCode: typeof details.code === 'string' ? details.code : null,
+      });
+      await inTransaction(this.db, async (connection) => {
+        await connection.execute(
+          'UPDATE MENSAGEM SET status = ? WHERE id_mensagem = ?',
+          ['failed', pending.messageId],
+        );
+        await insertStatusHistory(
+          connection,
+          pending.messageId,
+          'failed',
+          mysqlDateTime(new Date()),
+          'WhatsApp media send failed.',
+        );
+      });
+      throw new WhatsAppDeliveryError();
+    }
+
+    const finalStatus = await inTransaction(this.db, async (connection) => {
+      await connection.execute(
+        `UPDATE MENSAGEM SET id_externo = ?, status = 'sent' WHERE id_mensagem = ?`,
+        [providerMessageId, pending.messageId],
+      );
+      let currentStatus = 'sent';
+      await insertStatusHistory(
+        connection,
+        pending.messageId,
+        'sent',
+        mysqlDateTime(new Date()),
+      );
+      const [pendingStatuses] = await connection.execute<RowDataPacket[]>(
+        `SELECT status, ocorrido_em, detalhe_erro FROM WHATSAPP_STATUS_PENDENTE
+         WHERE id_externo = ? ORDER BY ocorrido_em, id_pendente FOR UPDATE`,
+        [providerMessageId],
+      );
+      for (const event of pendingStatuses) {
+        currentStatus = await applyStatusEvent(connection, pending.messageId, currentStatus, {
+          status: String(event.status),
+          occurredAt: String(event.ocorrido_em),
+          detail: typeof event.detalhe_erro === 'string' ? event.detalhe_erro : null,
+        });
+      }
+      if (pendingStatuses.length) {
+        await connection.execute(
+          'DELETE FROM WHATSAPP_STATUS_PENDENTE WHERE id_externo = ?',
+          [providerMessageId],
+        );
+      }
+      return currentStatus;
+    });
+
+    return {
+      id_mensagem: pending.messageId,
+      id_externo: providerMessageId,
+      FK_CONVERSA_id_conversa: pending.conversationId,
+      FK_ATENDIMENTO_id_atendimento: pending.attendanceId,
+      FK_USUARIO_id_usuario: userId,
+      conteudo: cleanCaption,
+      referencia_midia: mediaId,
+      tipo: mediaType,
       origem: 'usuario',
       status: finalStatus,
     };

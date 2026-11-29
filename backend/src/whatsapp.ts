@@ -381,6 +381,76 @@ export class WhatsAppClient {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
         },
+  async uploadMedia(fileBuffer: Buffer, mimeType: string, filename: string): Promise<string> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', mimeType);
+    form.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), filename);
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/media`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+        body: form,
+      },
+    );
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      const providerError = result?.error;
+      const error = new Error('WhatsApp API rejected the media upload.');
+      Object.assign(error, { statusCode: response.status });
+      if (Number.isInteger(providerError?.code)) Object.assign(error, { providerCode: providerError.code });
+      if (Number.isInteger(providerError?.error_subcode)) {
+        Object.assign(error, { providerSubcode: providerError.error_subcode });
+      }
+      throw error;
+    }
+
+    const result = await response.json();
+    if (typeof result?.id !== 'string' || !result.id) {
+      throw new Error('WhatsApp API response did not include a media ID.');
+    }
+    return result.id;
+  }
+
+  async sendMediaMessage(
+    to: string,
+    mediaType: 'image' | 'video' | 'audio',
+    mediaId: string,
+    caption?: string | null,
+  ): Promise<string> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+
+    const mediaPayload: Record<string, unknown> = { id: mediaId };
+    if (caption && (mediaType === 'image' || mediaType === 'video')) {
+      mediaPayload.caption = caption;
+    }
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: to.replace(/^\+/, ''),
+          type: mediaType,
+          [mediaType]: mediaPayload,
+        }),
       },
     );
 
@@ -477,6 +547,76 @@ export class WhatsAppClient {
       buffer: Buffer.from(arrayBuffer),
       mimeType,
       ...(typeof metadata.sha256 === 'string' ? { sha256: metadata.sha256 } : {}),
+      const result = await response.json().catch(() => null);
+      const providerError = result?.error;
+      const error = new Error('WhatsApp API rejected the media message.');
+      Object.assign(error, { statusCode: response.status });
+      if (Number.isInteger(providerError?.code)) Object.assign(error, { providerCode: providerError.code });
+      if (Number.isInteger(providerError?.error_subcode)) {
+        Object.assign(error, { providerSubcode: providerError.error_subcode });
+      }
+      throw error;
+    }
+
+    const result = await response.json();
+    const messageId = result.messages?.[0]?.id;
+    if (!messageId) throw new Error('WhatsApp API response did not include a message ID.');
+    return messageId;
+  }
+
+  async downloadMedia(mediaId: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    if (!this.accessToken || !this.graphApiVersion) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+
+    const metaResponse = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${encodeURIComponent(mediaId)}`,
+      {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+      },
+    );
+
+    if (!metaResponse.ok) {
+      const result = await metaResponse.json().catch(() => null);
+      const providerError = result?.error;
+      const error = new Error('WhatsApp API failed to locate media.');
+      Object.assign(error, {
+        statusCode: metaResponse.status,
+        stage: 'metadata',
+      });
+      if (Number.isInteger(providerError?.code)) Object.assign(error, { providerCode: providerError.code });
+      if (Number.isInteger(providerError?.error_subcode)) {
+        Object.assign(error, { providerSubcode: providerError.error_subcode });
+      }
+      throw error;
+    }
+
+    const metaJson = await metaResponse.json().catch(() => null);
+    const mediaUrl = metaJson?.url;
+    if (typeof mediaUrl !== 'string' || !mediaUrl) {
+      throw new Error('WhatsApp API did not return a media URL.');
+    }
+
+    const fileResponse = await this.fetch(mediaUrl, {
+      headers: { Authorization: `Bearer ${this.accessToken}` },
+    });
+
+    if (!fileResponse.ok) {
+      const error = new Error('WhatsApp API failed to download media binary.');
+      Object.assign(error, {
+        statusCode: fileResponse.status,
+        stage: 'binary',
+      });
+      throw error;
+    }
+
+    const arrayBuffer = await fileResponse.arrayBuffer();
+    const mimeType = fileResponse.headers.get('content-type')
+      || (typeof metaJson?.mime_type === 'string' ? metaJson.mime_type : 'application/octet-stream');
+
+    return {
+      buffer: Buffer.from(arrayBuffer),
+      mimeType,
     };
   }
 
