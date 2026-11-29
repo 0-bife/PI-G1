@@ -15,8 +15,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@azure/storage-blob": "^12.34.0",
+    "@types/multer": "^2.3.0",
     "express": "^5.1.0",
     "jose": "^6.2.12",
+    "multer": "^2.5.0",
     "mysql2": "^3.14.0"
   },
   "devDependencies": {
