@@ -280,8 +280,17 @@ export class WhatsAppClient {
     );
 
     if (!metaResponse.ok) {
+      const result = await metaResponse.json().catch(() => null);
+      const providerError = result?.error;
       const error = new Error('WhatsApp API failed to locate media.');
-      Object.assign(error, { statusCode: metaResponse.status });
+      Object.assign(error, {
+        statusCode: metaResponse.status,
+        stage: 'metadata',
+      });
+      if (Number.isInteger(providerError?.code)) Object.assign(error, { providerCode: providerError.code });
+      if (Number.isInteger(providerError?.error_subcode)) {
+        Object.assign(error, { providerSubcode: providerError.error_subcode });
+      }
       throw error;
     }
 
@@ -297,7 +306,10 @@ export class WhatsAppClient {
 
     if (!fileResponse.ok) {
       const error = new Error('WhatsApp API failed to download media binary.');
-      Object.assign(error, { statusCode: fileResponse.status });
+      Object.assign(error, {
+        statusCode: fileResponse.status,
+        stage: 'binary',
+      });
       throw error;
     }
 

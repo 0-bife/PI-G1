@@ -834,15 +834,19 @@ export function createApp(
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.send(buffer);
     } catch (error) {
-      const details = isRecord(error) ? error : {};
-      if (details.statusCode === 404) {
-        return res.status(404).json({ error: 'Media is no longer available on WhatsApp.' });
+        const details = isRecord(error) ? error : {};
+        const statusCode = typeof details.statusCode === 'number' ? details.statusCode : null;
+        if (details.stage === 'metadata' && (statusCode === 400 || statusCode === 404 || statusCode === 410)) {
+          return res.status(404).json({ error: 'Media is no longer available on WhatsApp.' });
+        }
+        logger.error('WhatsApp media download failed.', {
+          stage: typeof details.stage === 'string' ? details.stage : null,
+          statusCode,
+          providerCode: typeof details.providerCode === 'number' ? details.providerCode : null,
+          providerSubcode: typeof details.providerSubcode === 'number' ? details.providerSubcode : null,
+        });
+        return res.status(502).json({ error: 'Failed to download media from WhatsApp.' });
       }
-      logger.error('WhatsApp media download failed.', {
-        statusCode: typeof details.statusCode === 'number' ? details.statusCode : null,
-      });
-      return res.status(502).json({ error: 'Failed to download media from WhatsApp.' });
-    }
   });
   app.get('/api/mensagens/:id/status', async (req: Request, res: Response) => {
     const id = positiveInteger(req.params.id, 'id');

@@ -45,6 +45,26 @@ import { ALERTS_REFRESH_EVENT } from '../components/NotificationBell.jsx';
 
 const POLL_INTERVAL_MS = 5_000;
 
+const ATTACHMENT_LIMITS = {
+  image: {
+    maxBytes: 5 * 1024 * 1024,
+    accept: 'image/jpeg,image/png,.jpg,.jpeg,.png',
+    label: 'Imagem (JPEG/PNG, até 5 MB)',
+  },
+  video: {
+    maxBytes: 16 * 1024 * 1024,
+    accept: 'video/mp4,video/3gpp,.mp4,.3gp',
+    label: 'Vídeo (MP4/3GP, até 16 MB)',
+  },
+  audio: {
+    maxBytes: 16 * 1024 * 1024,
+    accept: 'audio/mpeg,audio/ogg,audio/mp4,audio/aac,audio/amr,.mp3,.ogg,.m4a,.aac,.amr',
+    label: 'Áudio (MP3/OGG/M4A/AAC/AMR, até 16 MB)',
+  },
+};
+
+const mediaCache = new Map();
+
 function notifyAlertsRefresh() {
   window.dispatchEvent(new Event(ALERTS_REFRESH_EVENT));
 }
@@ -53,6 +73,135 @@ function displayDate(value) {
   if (!value) return '';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('pt-BR');
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function detectMediaType(file) {
+  const mime = (file?.type || '').split(';')[0].trim().toLowerCase();
+  if (['image/jpeg', 'image/png'].includes(mime)) return 'image';
+  if (['video/mp4', 'video/3gpp'].includes(mime)) return 'video';
+  if (['audio/aac', 'audio/mp4', 'audio/x-m4a', 'audio/m4a', 'audio/mpeg', 'audio/mp3', 'audio/amr', 'audio/ogg', 'application/ogg', 'audio/x-aac'].includes(mime)) {
+    return 'audio';
+  }
+  const ext = file?.name?.split('.').pop()?.toLowerCase();
+  if (['jpg', 'jpeg', 'png'].includes(ext)) return 'image';
+  if (['mp4', '3gp'].includes(ext)) return 'video';
+  if (['mp3', 'ogg', 'm4a', 'aac', 'amr'].includes(ext)) return 'audio';
+  return null;
+}
+
+function mergeUniqueMessages(list) {
+  const seen = new Set();
+  return list.filter((item) => {
+    if (seen.has(item.id_mensagem)) return false;
+    seen.add(item.id_mensagem);
+    return true;
+  });
+}
+
+function MessageMedia({ message, onOpenImage }) {
+  const cacheKey = `${message.id_mensagem}:${message.referencia_midia || ''}`;
+  const cached = mediaCache.get(cacheKey);
+  const [mediaUrl, setMediaUrl] = useState(cached?.status === 'ok' ? cached.url : null);
+  const [failed, setFailed] = useState(cached?.status === 'error');
+
+  useEffect(() => {
+    if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
+      return undefined;
+    }
+
+    const current = mediaCache.get(cacheKey);
+    if (current?.status === 'ok') {
+      setMediaUrl(current.url);
+      setFailed(false);
+      return undefined;
+    }
+    if (current?.status === 'error') {
+      setMediaUrl(null);
+      setFailed(true);
+      return undefined;
+    }
+
+    let active = true;
+    setMediaUrl(null);
+    setFailed(false);
+
+    let pending = current?.promise;
+    if (!pending) {
+      pending = fetchMessageMediaUrl(message.id_mensagem)
+        .then((url) => {
+          mediaCache.set(cacheKey, { status: 'ok', url });
+          return url;
+        })
+        .catch((err) => {
+          mediaCache.set(cacheKey, { status: 'error' });
+          throw err;
+        });
+      mediaCache.set(cacheKey, { status: 'loading', promise: pending });
+    }
+
+    pending
+      .then((url) => {
+        if (active) setMediaUrl(url);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [cacheKey, message.id_mensagem, message.referencia_midia, message.tipo]);
+
+  if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
+    return null;
+  }
+
+  if (failed) {
+    return <span className="media-fallback">[Mídia indisponível ou expirada]</span>;
+  }
+
+  if (!mediaUrl) {
+    return <span className="media-loading">Carregando {message.tipo}...</span>;
+  }
+
+  if (message.tipo === 'image') {
+    return (
+      <div className="message-media">
+        <button
+          type="button"
+          className="media-image-btn"
+          onClick={() => onOpenImage(mediaUrl)}
+          title="Ampliar imagem"
+        >
+          <img src={mediaUrl} alt={message.conteudo || 'Imagem recebida'} />
+        </button>
+      </div>
+    );
+  }
+
+  if (message.tipo === 'video') {
+    return (
+      <div className="message-media">
+        <video controls playsInline preload="metadata" src={mediaUrl} />
+      </div>
+    );
+  }
+
+  if (message.tipo === 'audio') {
+    return (
+      <div className="message-media">
+        <audio controls preload="metadata" src={mediaUrl} />
+      </div>
+    );
+  }
+
+  return null;
 }
 
 export default function Conversations({ user, focusId, onFocusHandled }) {
@@ -84,122 +233,6 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
   const attachMenuRef = useRef(null);
   const isAdmin = user?.perfil === 'admin';
   const canCreate = isAdmin;
-  const ATTACHMENT_LIMITS = {
-    image: {
-      maxBytes: 5 * 1024 * 1024,
-      accept: 'image/jpeg,image/png,.jpg,.jpeg,.png',
-      label: 'Imagem (JPEG/PNG, até 5 MB)',
-    },
-    video: {
-      maxBytes: 16 * 1024 * 1024,
-      accept: 'video/mp4,video/3gpp,.mp4,.3gp',
-      label: 'Vídeo (MP4/3GP, até 16 MB)',
-    },
-    audio: {
-      maxBytes: 16 * 1024 * 1024,
-      accept: 'audio/mpeg,audio/ogg,audio/mp4,audio/aac,audio/amr,.mp3,.ogg,.m4a,.aac,.amr',
-      label: 'Áudio (MP3/OGG/M4A/AAC/AMR, até 16 MB)',
-    },
-  };
-
-  function formatFileSize(bytes) {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-
-  function detectMediaType(file) {
-    const mime = (file?.type || '').split(';')[0].trim().toLowerCase();
-    if (['image/jpeg', 'image/png'].includes(mime)) return 'image';
-    if (['video/mp4', 'video/3gpp'].includes(mime)) return 'video';
-    if (['audio/aac', 'audio/mp4', 'audio/x-m4a', 'audio/m4a', 'audio/mpeg', 'audio/mp3', 'audio/amr', 'audio/ogg', 'application/ogg', 'audio/x-aac'].includes(mime)) {
-      return 'audio';
-    }
-    const ext = file?.name?.split('.').pop()?.toLowerCase();
-    if (['jpg', 'jpeg', 'png'].includes(ext)) return 'image';
-    if (['mp4', '3gp'].includes(ext)) return 'video';
-    if (['mp3', 'ogg', 'm4a', 'aac', 'amr'].includes(ext)) return 'audio';
-    return null;
-  }
-
-  function MessageMedia({ message, onOpenImage }) {
-    const [mediaUrl, setMediaUrl] = useState(null);
-    const [failed, setFailed] = useState(false);
-
-    useEffect(() => {
-      let active = true;
-      let objectUrl = null;
-      setMediaUrl(null);
-      setFailed(false);
-
-      if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
-        return undefined;
-      }
-
-      fetchMessageMediaUrl(message.id_mensagem)
-        .then((url) => {
-          if (!active) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          objectUrl = url;
-          setMediaUrl(url);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-
-      return () => {
-        active = false;
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-      };
-    }, [message.id_mensagem, message.referencia_midia, message.tipo]);
-
-    if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
-      return null;
-    }
-
-    if (failed) {
-      return <span className="media-fallback">[Mídia indisponível ou expirada]</span>;
-    }
-
-    if (!mediaUrl) {
-      return <span className="media-loading">Carregando {message.tipo}...</span>;
-    }
-
-    if (message.tipo === 'image') {
-      return (
-        <div className="message-media">
-          <button
-            type="button"
-            className="media-image-btn"
-            onClick={() => onOpenImage(mediaUrl)}
-            title="Ampliar imagem"
-          >
-            <img src={mediaUrl} alt={message.conteudo || 'Imagem recebida'} />
-          </button>
-        </div>
-      );
-    }
-
-    if (message.tipo === 'video') {
-      return (
-        <div className="message-media">
-          <video controls playsInline preload="metadata" src={mediaUrl} />
-        </div>
-      );
-    }
-
-    if (message.tipo === 'audio') {
-      return (
-        <div className="message-media">
-          <audio controls preload="metadata" src={mediaUrl} />
-        </div>
-      );
-    }
-
-    return null;
-  }
 
   useEffect(() => {
     let active = true;
@@ -305,7 +338,7 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           loadedMessages = [...loadedMessages, targetMessage]
             .sort((left, right) => new Date(left.data_hora) - new Date(right.data_hora));
         }
-        setMessages(loadedMessages);
+        setMessages(mergeUniqueMessages(loadedMessages));
         setAnnotations(annotationPage.data);
         setConversationLabels(labelResult.data);
       })
@@ -354,7 +387,7 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           setConversationLabels(labelResult.data);
           setLatestAttendance(attendancePage.data[0] ?? null);
           setMessages((prev) => {
-            const next = messagePage.data;
+            const next = mergeUniqueMessages(messagePage.data);
             const prevLastId = prev.at(-1)?.id_mensagem;
             const nextLastId = next.at(-1)?.id_mensagem;
             const hasNewMessages = next.length !== prev.length || nextLastId !== prevLastId;
@@ -515,11 +548,14 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
         });
         clearAttachment();
         setMessageText('');
-        setMessages((current) => [...current, {
-          ...result.data,
-          data_hora: new Date().toISOString(),
-          nome_usuario: user?.nome ?? null,
-        }]);
+        setMessages((current) => mergeUniqueMessages([
+          ...current,
+          {
+            ...result.data,
+            data_hora: new Date().toISOString(),
+            nome_usuario: user?.nome ?? null,
+          },
+        ]));
         notifyAlertsRefresh();
         requestAnimationFrame(() => {
           messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: 'smooth' });
@@ -539,11 +575,14 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
     try {
       const result = await sendMessage(selected.id_conversa, messageText.trim());
       setMessageText('');
-      setMessages((current) => [...current, {
-        ...result.data,
-        data_hora: new Date().toISOString(),
-        nome_usuario: user?.nome ?? null,
-      }]);
+      setMessages((current) => mergeUniqueMessages([
+        ...current,
+        {
+          ...result.data,
+          data_hora: new Date().toISOString(),
+          nome_usuario: user?.nome ?? null,
+        },
+      ]));
       notifyAlertsRefresh();
       requestAnimationFrame(() => {
         messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: 'smooth' });
@@ -847,13 +886,13 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                 {messages.map((message) => {
                   const isMedia = ['image', 'video', 'audio'].includes(message.tipo) && Boolean(message.referencia_midia);
                   return (
-                  <div
-                    key={message.id_mensagem}
-                    ref={focusMessage}
-                    data-message-id={message.id_mensagem}
-                    className={`message ${message.origem === 'contato' ? 'received' : 'sent'} ${message.origem === 'chatbot' ? 'chatbot' : ''}`}
-                  >
-                    <MessageMedia message={message} onOpenImage={setLightboxUrl} />
+                    <div
+                      key={message.id_mensagem}
+                      ref={focusMessage}
+                      data-message-id={message.id_mensagem}
+                      className={`message ${message.origem === 'contato' ? 'received' : 'sent'} ${message.origem === 'chatbot' ? 'chatbot' : ''}`}
+                    >
+                      <MessageMedia message={message} onOpenImage={setLightboxUrl} />
                       {message.conteudo ? (
                         <span className="message-body">{message.conteudo}</span>
                       ) : !isMedia ? (
@@ -866,8 +905,8 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                             ? `${message.nome_usuario} · `
                             : ''}
                         {displayDate(message.data_hora)}
-                    </small>
-                  </div>
+                      </small>
+                    </div>
                   );
                 })}
               </div>
