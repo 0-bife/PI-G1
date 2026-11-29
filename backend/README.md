@@ -350,15 +350,44 @@ Mensagem recebida reabre o fluxo criando novo atendimento se o anterior estiver 
 | --- | --- | --- |
 | `GET /api/mensagens/:id` | Autenticado | Consulta mensagem, conversa e contato. |
 | `GET /api/mensagens/:id/status` | Autenticado | Retorna status atual e histórico cronológico. |
-| `GET /api/conversas/:id/mensagens?page=1&limit=20` | Autenticado | Lista mensagens em ordem cronológica, incluindo autor quando enviada por funcionário. |
+| `GET /api/conversas/:id/mensagens?page=1&limit=20` | Autenticado | Lista mensagens em ordem cronológica, incluindo autor quando enviada por funcionário e `referencia_midia` quando houver anexo. |
 | `POST /api/conversas/:id/mensagens` | Atendente/admin | Envia texto da conversa: `{ "tipo": "text", "conteudo": "..." }`; usa o telefone da conversa e registra como autor o usuário autenticado. |
+| `POST /api/conversas/:id/mensagens/midia` | Atendente/admin | Envia uma mídia como `multipart/form-data`; campos `arquivo` (obrigatório), `tipo` (opcional: `image`, `video` ou `audio`) e `legenda` (opcional). Retorna `202` e a mensagem. |
+| `GET /api/mensagens/:id/midia` | Autenticado com acesso à conversa | Baixa a mídia da Meta e a transmite como resposta binária (`Content-Type` conforme o provedor). |
 | `POST /api/mensagens/enviar` | Atendente/admin | Envia para número E.164: `{ "telefone": "+5511999999999", "tipo": "text", "conteudo": "..." }`; cria contato somente com telefone e conversa se ainda não existirem, e então envia. |
 | `GET /api/conversas/:id/anotacoes` | Autenticado | Lista notas cronologicamente com autor. |
 | `POST /api/conversas/:id/anotacoes` | Atendente/admin | Body `{ "texto": "..." }` (1–255 caracteres); autor vem do token; nunca chama a Meta. |
 
-Não oferecer POST genérico de `/api/mensagens`: novas mensagens devem sempre estar vinculadas a conversa e passar pelo envio para Meta ou pelo webhook. Não oferecer PATCH/DELETE de mensagens nem DELETE de anotações; preservar histórico conforme RN05/RN06. Conteúdo textual tem limite de 2048 caracteres. Mensagem de mídia recebida pode ter `conteudo: null`, mas mantém `referencia_midia` e `tipo`; a primeira versão de envio suporta somente texto.
+Não oferecer POST genérico de `/api/mensagens`: novas mensagens devem sempre estar vinculadas a conversa e passar pelo envio para Meta ou pelo webhook. Não oferecer PATCH/DELETE de mensagens nem DELETE de anotações; preservar histórico conforme RN05/RN06. Conteúdo textual tem limite de 2048 caracteres. Mensagem de mídia recebida pode ter `conteudo: null`, mas mantém `referencia_midia` e `tipo`.
 
-**Envio de saída:** localizar ou criar contato por telefone e conversa única; garantir atendimento aberto; criar mensagem local `pending`; chamar Graph API para o telefone do contato; após aceite, persistir `wamid`, status `sent` e evento do histórico, e responder `202` com a mensagem. Em falha da Meta, gravar `failed` e evento sanitizado, responder `502`. Se o banco falhar após aceite externo, não repetir cegamente o envio: registrar/reconciliar pelo `wamid`. Para recuperação garantida após reinícios, planejar uma outbox e chave de idempotência.
+#### Mídia: formatos, limites e armazenamento
+
+O envio aceita um arquivo por requisição. O servidor recebe `multipart/form-data` no campo `arquivo`; `tipo` pode ser omitido porque é detectado pelo MIME type, mas, quando informado, deve corresponder ao tipo detectado. O MIME type enviado pelo cliente é normalizado para aliases conhecidos (por exemplo, `audio/m4a` para `audio/mp4`).
+
+| Tipo (`tipo`) | MIME aceitos | Tamanho máximo |
+| --- | --- | --- |
+| `image` | `image/jpeg`, `image/png` | 5 MiB |
+| `video` | `video/mp4`, `video/3gpp` (MP4/3GP) | 16 MiB |
+| `audio` | `audio/aac`, `audio/mp4` (inclui M4A), `audio/mpeg` (MP3), `audio/amr`, `audio/ogg` | 16 MiB |
+
+O arquivo vazio ou um formato não suportado é rejeitado. Legendas são opcionais, limitadas a 1024 caracteres e aceitas somente para imagem e vídeo; áudio não aceita legenda. O limite de upload do parser é 16 MiB, e o limite específico por tipo é validado também pelo serviço de mensagens. Erros de validação retornam `400`; arquivo maior que o limite do parser retorna `413`; conversa fora do escopo de acesso retorna `404`; integração não configurada retorna `503`; recusa/falha da Meta retorna `502`.
+
+O conteúdo binário **não é persistido pelo backend nem no MySQL**:
+
+| Item | Local/forma de armazenamento |
+| --- | --- |
+| Arquivo enviado pelo atendente | Mantido temporariamente em memória no backend durante o upload. O backend o envia ao endpoint de mídia da Meta; a Meta mantém o arquivo e devolve o ID de mídia. |
+| Mensagem e referência | A tabela `MENSAGEM` guarda `tipo`, legenda em `conteudo` (ou `NULL` sem legenda), status, `id_externo` (`wamid`) e o ID da Meta em `referencia_midia`. |
+| Mídia recebida | O webhook guarda os metadados da mensagem e o ID de mídia fornecido pela Meta em `referencia_midia`; não baixa nem copia o binário ao receber o webhook. |
+| Download/visualização | `GET /api/mensagens/:id/midia` usa `referencia_midia` para buscar o arquivo pela Graph API e o transmite ao cliente. A resposta é privada (`Cache-Control: private, max-age=300`) e não cria uma cópia persistente. O frontend cria uma URL `Blob` em memória para exibição. |
+
+Assim, a disponibilidade do anexo depende de a Meta ainda disponibilizar a mídia e de as credenciais Graph API estarem configuradas. Se o provedor informar que o ID expirou ou não existe, a rota responde `404`; falhas temporárias do provedor retornam `502`. A rota de download exige autenticação e a mesma autorização de acesso à conversa: administradores têm acesso global e atendentes somente às conversas autorizadas.
+
+**Fluxo de saída:** o backend valida o arquivo, grava uma mensagem `pending` e seu histórico no banco, carrega o arquivo em memória para a Meta e recebe o ID de mídia; grava esse ID em `MENSAGEM.referencia_midia`, envia a mensagem usando a Graph API e, após aceite, grava o `wamid` em `id_externo` e o status `sent`. Falhas no envio marcam a mensagem como `failed` e registram o evento de status. O binário permanece na Meta, não no banco ou no disco local.
+
+**Fluxo de entrada:** o webhook validado pela assinatura Meta processa a mensagem e grava `tipo`, legenda/conteúdo, ID externo e ID de mídia (`referencia_midia`) na mesma mensagem/conversa; não faz download do binário nesse momento. Quando a interface precisa exibi-la, chama a rota autenticada de download, que busca a mídia na Meta e transmite o binário ao navegador.
+
+**Envio de texto:** localizar ou criar contato por telefone e conversa única; garantir atendimento aberto; criar mensagem local `pending`; chamar Graph API para o telefone do contato; após aceite, persistir `wamid`, status `sent` e evento do histórico, e responder `202` com a mensagem. Em falha da Meta, gravar `failed` e evento sanitizado, responder `502`. Se o banco falhar após aceite externo, não repetir cegamente o envio: registrar/reconciliar pelo `wamid`. Para recuperação garantida após reinícios, planejar uma outbox e chave de idempotência.
 
 ### Webhooks do WhatsApp
 
