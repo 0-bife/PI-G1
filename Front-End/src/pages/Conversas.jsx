@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { labelStyle } from '../labelColors.js';
 import {
   ArrowLeft,
+  Ban,
   Building2,
   CheckCircle2,
+  FileDown,
   MoreHorizontal,
   Paperclip,
   Phone,
@@ -11,16 +13,20 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
   Tag,
+  Unlock,
   UserCheck,
   X,
 } from 'lucide-react';
 import {
   addAssignment,
   addConversationLabel,
+  blockConversationUser,
   closeAssignment,
   createAnnotation,
   createConversation,
+  exportConversationPdf,
   getConversation,
   getConversationAnnotations,
   getConversationAttendances,
@@ -33,6 +39,7 @@ import {
   openAttendance,
   searchConversations,
   sendMessage,
+  unblockConversationUser,
   updateAttendanceStatus,
 } from '../api.ts';
 
@@ -71,9 +78,22 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [reportTarget, setReportTarget] = useState(null);
   const messagesRef = useRef(null);
+  const reportDialogRef = useRef(null);
   const isAdmin = user?.perfil === 'admin';
   const canCreate = isAdmin;
+
+  useEffect(() => {
+    const dialog = reportDialogRef.current;
+    if (!dialog) return;
+    if (reportTarget) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [reportTarget]);
 
   useEffect(() => {
     let active = true;
@@ -153,6 +173,7 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
     setConversationLabels([]);
     setLatestAttendance(null);
     setError('');
+    setNotice('');
     let active = true;
 
     Promise.all([
@@ -457,9 +478,122 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
     }
   }
 
+  function triggerBrowserDownload(blob, filename) {
+    const objectUrl = window.URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
+  }
+
+  function openReportDialog(conversation) {
+    if (!conversation || busy) return;
+    setError('');
+    setNotice('');
+    setReportTarget(conversation);
+  }
+
+  async function handleConfirmReportAndExport() {
+    if (!reportTarget) return;
+    const targetId = reportTarget.id_conversa;
+
+    setBusy(true);
+    setError('');
+    setNotice('');
+
+    let blockFailureReason;
+    let blockWarningMessage = '';
+
+    try {
+      try {
+        await blockConversationUser(targetId);
+      } catch (blockError) {
+        blockWarningMessage = blockError.message || 'Não foi possível bloquear o contato na API da Meta.';
+        if (blockError.code === 'REENGAGEMENT_REQUIRED_24H') {
+          blockFailureReason = 'fora_janela_24h';
+        } else if (blockError.code === 'WHATSAPP_NOT_CONFIGURED') {
+          blockFailureReason = 'nao_configurado';
+        } else {
+          blockFailureReason = 'erro_meta';
+        }
+      }
+
+      const { blob, filename } = await exportConversationPdf(targetId, blockFailureReason);
+      triggerBrowserDownload(blob, filename);
+
+      const conversationPage = await getConversations(1, 100);
+      setConversations(conversationPage.data);
+
+      if (selectedId === targetId) {
+        const [convRes, attRes, annRes] = await Promise.all([
+          getConversation(targetId),
+          getConversationAttendances(targetId, 1, 5),
+          getConversationAnnotations(targetId),
+        ]);
+        setSelected(convRes.data);
+        setLatestAttendance(attRes.data[0] ?? null);
+        setAnnotations(annRes.data);
+      }
+
+      notifyAlertsRefresh();
+      setReportTarget(null);
+
+      if (blockWarningMessage) {
+        setError(`${blockWarningMessage} O PDF da conversa foi exportado normalmente para utilização em meios legais.`);
+      } else {
+        setNotice('Contato bloqueado no WhatsApp Business e conversa exportada em PDF com sucesso.');
+      }
+    } catch (exportError) {
+      setError(exportError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportPdfOnly(conversationId) {
+    if (!conversationId) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const { blob, filename } = await exportConversationPdf(conversationId);
+      triggerBrowserDownload(blob, filename);
+      setNotice('Conversa exportada em PDF com sucesso.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnblockContact() {
+    if (!selected || !isAdmin) return;
+    if (!window.confirm(`Deseja desbloquear ${selected.nome || selected.telefone} no WhatsApp Business?`)) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await unblockConversationUser(selected.id_conversa);
+      await refreshSelectedConversation(selected.id_conversa);
+      const annRes = await getConversationAnnotations(selected.id_conversa);
+      setAnnotations(annRes.data);
+      setNotice('Contato desbloqueado no WhatsApp Business.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       {error && <p className="api-error" role="alert">{error}</p>}
+      {notice && <p className="api-notice" role="status">{notice}</p>}
       <div className={`conversation-layout ${mobileView === 'chat' ? 'mobile-chat-view' : 'mobile-list-view'}`}>
         <section className="conversation-list">
           <div className="search-box">
@@ -500,21 +634,38 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
             {searchTerm.trim() && !searchLoading && searchResults && (
               <>
                 {searchResults.conversas.map((conversation) => (
-                  <button
+                  <div
                     key={`conversation-${conversation.id_conversa}`}
-                    type="button"
-                    className="conversation-item search-result"
-                    onClick={() => openConversation(conversation)}
-                    disabled={busy}
+                    className="conversation-item-row"
                   >
-                    <div className="avatar">
-                      {(conversation.nome ?? conversation.telefone).charAt(0)}
-                    </div>
-                    <div className="conv-copy">
-                      <strong>{conversation.nome || conversation.telefone}</strong>
-                      <span>Conversa</span>
-                    </div>
-                  </button>
+                    <button
+                      type="button"
+                      className="conversation-item search-result"
+                      onClick={() => openConversation(conversation)}
+                      disabled={busy}
+                    >
+                      <div className="avatar">
+                        {(conversation.nome ?? conversation.telefone).charAt(0)}
+                      </div>
+                      <div className="conv-copy">
+                        <strong>
+                          {conversation.nome || conversation.telefone}
+                          {conversation.bloqueado && <small className="blocked-inline"> · Bloqueado</small>}
+                        </strong>
+                        <span>Conversa</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="report-list-btn"
+                      title="Denunciar, bloquear e exportar conversa"
+                      aria-label={`Denunciar conversa de ${conversation.nome || conversation.telefone}`}
+                      disabled={busy}
+                      onClick={() => openReportDialog(conversation)}
+                    >
+                      <ShieldAlert size={16} />
+                    </button>
+                  </div>
                 ))}
                 {searchResults.mensagens.map((message) => (
                   <button
@@ -544,33 +695,52 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
               <p className="empty-state">{canCreate ? 'Nenhuma conversa encontrada.' : 'Nenhuma conversa atribuída a você.'}</p>
             )}
             {!searchTerm.trim() && filteredConversations.map((conversation) => (
-              <button
+              <div
                 key={conversation.id_conversa}
-                type="button"
-                onClick={() => openConversation(conversation)}
-                disabled={busy}
-                className={`conversation-item ${selectedId === conversation.id_conversa ? 'selected' : ''}`}
+                className={`conversation-item-row ${selectedId === conversation.id_conversa ? 'selected' : ''}`}
               >
-                <div className="avatar">
-                  {(conversation.nome ?? conversation.telefone).charAt(0)}
-                </div>
-                <div className="conv-copy">
-                  <div>
-                    <strong>{conversation.nome || conversation.telefone}</strong>
-                    <span>{conversation.ultima_mensagem_em
-                      ? new Date(conversation.ultima_mensagem_em).toLocaleDateString('pt-BR')
-                      : ''}
-                    </span>
+                <button
+                  type="button"
+                  onClick={() => openConversation(conversation)}
+                  disabled={busy}
+                  className={`conversation-item ${selectedId === conversation.id_conversa ? 'selected' : ''}`}
+                >
+                  <div className="avatar">
+                    {(conversation.nome ?? conversation.telefone).charAt(0)}
                   </div>
-                  {isAdmin && (
-                    <em className="conv-assignee">
-                      {conversation.responsaveis_ativos?.length
-                        ? `Atendente: ${conversation.responsaveis_ativos.map((r) => r.nome).join(', ')}`
-                        : 'Sem atendente atribuído'}
-                    </em>
-                  )}
-                </div>
-              </button>
+                  <div className="conv-copy">
+                    <div>
+                      <strong>{conversation.nome || conversation.telefone}</strong>
+                      <span>{conversation.ultima_mensagem_em
+                        ? new Date(conversation.ultima_mensagem_em).toLocaleDateString('pt-BR')
+                        : ''}
+                      </span>
+                    </div>
+                    {conversation.bloqueado && (
+                      <span className="blocked-inline-pill">
+                        <Ban size={11} /> Bloqueado
+                      </span>
+                    )}
+                    {isAdmin && (
+                      <em className="conv-assignee">
+                        {conversation.responsaveis_ativos?.length
+                          ? `Atendente: ${conversation.responsaveis_ativos.map((r) => r.nome).join(', ')}`
+                          : 'Sem atendente atribuído'}
+                      </em>
+                    )}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="report-list-btn"
+                  title="Denunciar, bloquear e exportar conversa"
+                  aria-label={`Denunciar conversa de ${conversation.nome || conversation.telefone}`}
+                  disabled={busy}
+                  onClick={() => openReportDialog(conversation)}
+                >
+                  <ShieldAlert size={16} />
+                </button>
+              </div>
             ))}
           </div>
         </section>
@@ -592,17 +762,29 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                     {(selected.nome ?? selected.telefone).charAt(0)}
                   </div>
                   <div>
-                    <strong>{selected.nome || selected.telefone}</strong>
+                    <strong className="chat-head-name">
+                      {selected.nome || selected.telefone}
+                      {selected.bloqueado && (
+                        <span className="blocked-badge">
+                          <Ban size={12} /> Bloqueado
+                        </span>
+                      )}
+                    </strong>
                     <p>{selected.telefone}</p>
                   </div>
                 </div>
                 <div className="chat-actions">
-                  {/*<button type="button" aria-label="Telefone">
-                    <Phone size={19} />
-                  </button>*/}
-                  {/*<button type="button" aria-label="Mais opções">
-                    <MoreHorizontal size={19} />
-                  </button>*/}
+                  <button
+                    type="button"
+                    className="report-head-btn"
+                    title="Denunciar remetente, bloquear no WhatsApp e exportar conversa em PDF"
+                    aria-label="Denunciar remetente, bloquear e exportar conversa"
+                    disabled={busy}
+                    onClick={() => openReportDialog(selected)}
+                  >
+                    <ShieldAlert size={17} />
+                    <span>Denunciar</span>
+                  </button>
                 </div>
               </div>
               <div className="messages" ref={messagesRef}>
@@ -634,15 +816,20 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                 </button>*/}
                 <input
                   type="text"
-                  placeholder="Digite uma mensagem..."
+                  placeholder={
+                    selected.bloqueado
+                      ? 'Este contato está bloqueado no WhatsApp Business.'
+                      : 'Digite uma mensagem...'
+                  }
                   value={messageText}
+                  disabled={busy || Boolean(selected.bloqueado)}
                   onChange={(event) => setMessageText(event.target.value)}
                 />
                 <button
                   className="send-button"
                   type="submit"
                   aria-label="Enviar mensagem"
-                  disabled={busy || !messageText.trim()}
+                  disabled={busy || Boolean(selected.bloqueado) || !messageText.trim()}
                 >
                   <Send size={19} />
                 </button>
@@ -655,6 +842,11 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                   {(selected.nome ?? selected.telefone).charAt(0)}
                 </div>
                 <h3>{selected.nome || selected.telefone}</h3>
+                {selected.bloqueado && (
+                  <span className="blocked-badge">
+                    <Ban size={13} /> Contato bloqueado
+                  </span>
+                )}
                 <span className="status-badge">
                   {selected.atendimento_aberto?.status === 'open'
                     ? 'Em atendimento'
@@ -676,7 +868,7 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                     <CheckCircle2 size={15} /> Encerrar atendimento
                   </button>
                 )}
-                {!selected.atendimento_aberto && latestAttendance?.status === 'closed' && (
+                {!selected.atendimento_aberto && latestAttendance?.status === 'closed' && !selected.bloqueado && (
                   <div className="reopen-block">
                     <button
                       type="button"
@@ -691,6 +883,26 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                     </small>
                   </div>
                 )}
+                <div className="legal-actions">
+                  <button
+                    type="button"
+                    className="secondary-btn legal-pdf-btn"
+                    disabled={busy}
+                    onClick={() => handleExportPdfOnly(selected.id_conversa)}
+                  >
+                    <FileDown size={15} /> Exportar PDF legal
+                  </button>
+                  {selected.bloqueado && isAdmin && (
+                    <button
+                      type="button"
+                      className="secondary-btn unblock-btn"
+                      disabled={busy}
+                      onClick={handleUnblockContact}
+                    >
+                      <Unlock size={15} /> Desbloquear contato
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="customer-details">
                 <div>
@@ -835,6 +1047,60 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           </section>
         )}
       </div>
+
+      <dialog
+        ref={reportDialogRef}
+        className="report-dialog"
+        aria-labelledby="report-dialog-title"
+        onCancel={(event) => {
+          if (busy) {
+            event.preventDefault();
+          } else {
+            setReportTarget(null);
+          }
+        }}
+        onClose={() => {
+          if (!busy) setReportTarget(null);
+        }}
+      >
+        {reportTarget && (
+          <div className="report-dialog-content">
+            <div className="report-dialog-icon" aria-hidden="true">
+              <ShieldAlert size={26} />
+            </div>
+            <h3 id="report-dialog-title">Deseja bloquear e exportar conversa?</h3>
+            <p className="report-dialog-target">
+              Remetente:{' '}
+              <strong>
+                {reportTarget.nome
+                  ? `${reportTarget.nome} (${reportTarget.telefone})`
+                  : reportTarget.telefone}
+              </strong>
+            </p>
+            <p className="report-dialog-copy">
+              Ao confirmar, o remetente será bloqueado na conta do WhatsApp Business pela API oficial da Meta e o histórico completo da conversa será exportado em PDF para utilização em meios legais.
+            </p>
+            <div className="report-dialog-actions">
+              <button
+                type="button"
+                className="secondary-btn"
+                disabled={busy}
+                onClick={() => setReportTarget(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="danger-btn"
+                disabled={busy}
+                onClick={handleConfirmReportAndExport}
+              >
+                {busy ? 'Bloqueando e gerando PDF...' : 'Bloquear e exportar'}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </>
   );
 }

@@ -7,6 +7,7 @@ CREATE TABLE CONTATO (
     nome VARCHAR(255) NULL,
     telefone VARCHAR(20) NOT NULL,
     email VARCHAR(255) NULL,
+    bloqueado BOOLEAN NOT NULL DEFAULT FALSE,
     CONSTRAINT uq_contato_telefone UNIQUE (telefone)
 );
 

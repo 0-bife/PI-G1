@@ -8,6 +8,7 @@ interface ConversationRow extends RowDataPacket {
   telefone: string;
   nome: string | null;
   email: string | null;
+  bloqueado?: number | boolean;
   id_atendimento_aberto: number | null;
   status_atendimento: string | null;
   iniciado_em: string | null;
@@ -48,6 +49,7 @@ export interface ConversationView {
   telefone: string;
   nome: string | null;
   email: string | null;
+  bloqueado: boolean;
   ultima_mensagem_em: string | null;
   atendimento_aberto: {
     id_atendimento: number;
@@ -56,6 +58,15 @@ export interface ConversationView {
     prazo_retorno: string | null;
   } | null;
   responsaveis_ativos: AssignmentRow[];
+}
+
+export interface ApplyBlockStateResult {
+  id_conversa: number;
+  id_contato: number;
+  telefone: string;
+  bloqueado: boolean;
+  atendimento_encerrado_id: number | null;
+  id_anotacao: number;
 }
 
 async function inTransaction<T>(db: Pool, work: (connection: PoolConnection) => Promise<T>): Promise<T> {
@@ -89,7 +100,7 @@ function assignmentQuery(ids: number[]): string {
 
 const conversationSelect = `
   SELECT v.id_conversa, v.criada_em,
-         c.id_contato, c.telefone, c.nome, c.email,
+         c.id_contato, c.telefone, c.nome, c.email, c.bloqueado,
          a.id_atendimento AS id_atendimento_aberto,
          a.status AS status_atendimento,
          a.iniciado_em, a.prazo_retorno,
@@ -142,10 +153,12 @@ function withAssignments<T extends ConversationRow | AttendanceRow>(
         status_atendimento: _status,
         iniciado_em,
         prazo_retorno,
+        bloqueado,
         ...conversation
       } = row as ConversationRow;
       return {
         ...conversation,
+        bloqueado: Boolean(bloqueado),
         atendimento_aberto: attendanceId === null ? null : {
           id_atendimento: attendanceId,
           status: _status,
@@ -240,6 +253,7 @@ export class ConversationService {
         telefone: row.telefone,
         nome: row.nome,
         email: row.email,
+        bloqueado: Boolean(row.bloqueado),
         ultima_mensagem_em: row.ultima_mensagem_em,
         atendimento_aberto: row.id_atendimento_aberto === null ? null : {
           id_atendimento: row.id_atendimento_aberto,
@@ -286,6 +300,7 @@ export class ConversationService {
       telefone: row.telefone,
       nome: row.nome,
       email: row.email,
+      bloqueado: Boolean(row.bloqueado),
       ultima_mensagem_em: row.ultima_mensagem_em,
       atendimento_aberto: row.id_atendimento_aberto === null ? null : {
         id_atendimento: row.id_atendimento_aberto,
@@ -295,6 +310,69 @@ export class ConversationService {
       },
       responsaveis_ativos: assignments.filter((assignment) => assignment.encerrada_em === null),
     };
+  }
+
+  async applyConversationBlockState(
+    conversationId: number,
+    userId: number,
+    blocked: boolean,
+    auditNote: string,
+  ): Promise<ApplyBlockStateResult | null> {
+    return inTransaction(this.db, async (connection) => {
+      const [rows] = await connection.execute<RowDataPacket[]>(
+        `SELECT v.id_conversa, c.id_contato, c.telefone
+         FROM CONVERSA v
+         JOIN CONTATO c ON c.id_contato = v.FK_CONTATO_id_contato
+         WHERE v.id_conversa = ?
+         FOR UPDATE`,
+        [conversationId],
+      );
+      if (!rows.length) return null;
+
+      const id_contato = Number(rows[0].id_contato);
+      const telefone = String(rows[0].telefone);
+
+      await connection.execute(
+        'UPDATE CONTATO SET bloqueado = ? WHERE id_contato = ?',
+        [blocked, id_contato],
+      );
+
+      let closedAttendanceId: number | null = null;
+      if (blocked) {
+        const [openRows] = await connection.execute<RowDataPacket[]>(
+          `SELECT id_atendimento FROM ATENDIMENTO
+           WHERE FK_CONVERSA_id_conversa = ? AND encerrado_em IS NULL
+           ORDER BY id_atendimento DESC LIMIT 1 FOR UPDATE`,
+          [conversationId],
+        );
+        if (openRows.length) {
+          closedAttendanceId = Number(openRows[0].id_atendimento);
+          await connection.execute(
+            `UPDATE ATENDIMENTO
+             SET status = 'closed', encerrado_em = UTC_TIMESTAMP()
+             WHERE id_atendimento = ?`,
+            [closedAttendanceId],
+          );
+        }
+      }
+
+      const trimmedNote = [...auditNote.trim()].slice(0, 255).join('');
+      const [noteResult] = await connection.execute<ResultSetHeader>(
+        `INSERT INTO ANOTACAO_INTERNA
+           (texto, criada_em, FK_CONVERSA_id_conversa, FK_USUARIO_id_usuario)
+         VALUES (?, UTC_TIMESTAMP(), ?, ?)`,
+        [trimmedNote, conversationId, userId],
+      );
+
+      return {
+        id_conversa: conversationId,
+        id_contato,
+        telefone,
+        bloqueado: blocked,
+        atendimento_encerrado_id: closedAttendanceId,
+        id_anotacao: Number(noteResult.insertId),
+      };
+    });
   }
 
   async createConversation(phone: string): Promise<{ conversation: ConversationView; created: boolean }> {

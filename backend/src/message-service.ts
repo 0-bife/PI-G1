@@ -68,11 +68,12 @@ async function ensureContactConversation(connection: PoolConnection, phone: stri
     [phone, profileName],
   );
   const [contacts] = await connection.execute<RowDataPacket[]>(
-    'SELECT id_contato FROM CONTATO WHERE telefone = ? FOR UPDATE',
+    'SELECT id_contato, bloqueado FROM CONTATO WHERE telefone = ? FOR UPDATE',
     [phone],
   );
   if (!contacts.length) throw new Error('Contact upsert did not return a row.');
   const contactId = Number(contacts[0].id_contato);
+  const blocked = Boolean(contacts[0].bloqueado);
 
   await connection.execute(
     `INSERT INTO CONVERSA (criada_em, FK_CONTATO_id_contato)
@@ -88,6 +89,7 @@ async function ensureContactConversation(connection: PoolConnection, phone: stri
   return {
     contactId,
     conversationId: conversations[0].id_conversa,
+    blocked,
   };
 }
 
@@ -390,6 +392,13 @@ export class WhatsAppDeliveryError extends Error {
   }
 }
 
+export class ContactBlockedError extends Error {
+  constructor() {
+    super('Contact is blocked on WhatsApp Business.');
+    this.name = 'ContactBlockedError';
+  }
+}
+
 export class MessageService {
   constructor(
     private readonly db: Pool,
@@ -417,17 +426,20 @@ export class MessageService {
       let targetConversationId: number;
       if (conversationId !== undefined) {
         const [conversations] = await connection.execute<RowDataPacket[]>(
-          `SELECT v.id_conversa, c.telefone
+          `SELECT v.id_conversa, c.telefone, c.bloqueado
            FROM CONVERSA v JOIN CONTATO c ON c.id_contato = v.FK_CONTATO_id_contato
            WHERE v.id_conversa = ? FOR UPDATE`,
           [conversationId],
         );
         if (!conversations.length) throw new MessageConversationNotFoundError();
+        if (Boolean(conversations[0].bloqueado)) throw new ContactBlockedError();
         targetConversationId = Number(conversations[0].id_conversa);
         targetPhone = String(conversations[0].telefone);
       } else {
         if (!targetPhone) throw new Error('A phone number is required.');
-        ({ conversationId: targetConversationId } = await ensureContactConversation(connection, targetPhone));
+        const ensured = await ensureContactConversation(connection, targetPhone);
+        if (ensured.blocked) throw new ContactBlockedError();
+        targetConversationId = ensured.conversationId;
       }
       if (!targetPhone) throw new Error('The conversation has no contact phone number.');
       const { attendanceId } = await ensureOpenAttendance(connection, targetConversationId);
@@ -790,7 +802,7 @@ export class MessageService {
             if (alreadyStored.length) continue;
 
             const phone = normalizeMetaPhone(message.from);
-            const { conversationId } = await ensureContactConversation(
+            const { conversationId, blocked } = await ensureContactConversation(
               connection,
               phone,
               profiles.get(message.from) ?? null,
@@ -822,13 +834,15 @@ export class MessageService {
               );
               await insertStatusHistory(connection, insertResult.insertId, 'received', occurredAt);
               messagesProcessed++;
-              incomingAttendances.set(attendance.attendanceId, {
-                attendanceId: attendance.attendanceId,
-                conversationId: Number(conversationId),
-                phone,
-                startedAt: attendance.startedAt,
-                lastMessageText: message.type === 'text' ? content : null,
-              });
+              if (!blocked) {
+                incomingAttendances.set(attendance.attendanceId, {
+                  attendanceId: attendance.attendanceId,
+                  conversationId: Number(conversationId),
+                  phone,
+                  startedAt: attendance.startedAt,
+                  lastMessageText: message.type === 'text' ? content : null,
+                });
+              }
             } catch (error) {
               if (!isDuplicateEntry(error)) throw error;
             }

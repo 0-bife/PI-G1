@@ -19,9 +19,9 @@ Pequenas empresas usam o WhatsApp como principal canal de comunicação com os c
 - **Notas internas** por conversa, nunca enviadas ao WhatsApp.
 - **Histórico de status das mensagens:** enviada, entregue, lida ou falha.
 - **Relatórios e dashboard (admin) e alertas:** tempo médio de resposta (após mensagem automática inicial), tempo médio de atendimento, conversas totais e ativas com filtros por usuário, período e etiqueta, gráficos de seção de círculo, taxa de conclusão, SLA, ranking de atendentes e usuários (baseado nas métricas do dashboard) e conversas sem resposta.
-- Melhorias: 
-    - Botão de denúncia de mensagens suspeitas, exporta a conversa em pdf para registro e bloqueia o contato no WhatsApp Business.
-    - Identificamos a necessidade de incluir o suporte a imagens, áudios.
+- **Denúncia, bloqueio na Meta e exportação legal em PDF:** botão de denúncia em cada conversa com confirmação, bloqueio do remetente via **Block Users API** oficial do WhatsApp Business (Meta), persistência em `CONTATO.bloqueado`, encerramento automático do atendimento aberto, nota interna de auditoria e download automático da conversa em **PDF para meios legais** (com `wamid`, timestamps UTC/local, hash SHA-256 de integridade e suporte integrado para inclusão de imagens).
+- Melhorias futuras:
+    - Suporte completo ao envio e armazenamento de imagens e áudios na interface de chat.
 
 ## Tecnologias
 
@@ -115,7 +115,8 @@ Todas as rotas `/api/*` exigem `Authorization: Bearer <token>`, exceto `POST /ap
 | Configurações | `GET/PATCH /api/configuracoes/perfil`, `GET/PATCH /api/configuracoes/atendimento` |
 | Contatos | `GET/POST /api/contatos`, `GET/PATCH/DELETE /api/contatos/:telefone`, etiquetas do contato |
 | Etiquetas | `GET/POST /api/etiquetas`, `GET/PATCH/DELETE /api/etiquetas/:id` |
-| Conversas | `GET/POST /api/conversas`, `GET /api/conversas/:id`, etiquetas da conversa |
+| Conversas | `GET/POST /api/conversas`, `GET /api/conversas/:id`, `POST/DELETE /api/conversas/:id/bloquear`, `GET /api/conversas/:id/exportar/pdf`, etiquetas da conversa |
+| Bloqueios Meta (admin) | `GET /api/whatsapp/bloqueados` |
 | Atendimentos | `GET/POST /api/conversas/:id/atendimentos`, `PATCH /api/atendimentos/:id` |
 | Responsáveis | `GET/POST /api/atendimentos/:id/atribuicoes`, `DELETE /api/atribuicoes/:id` |
 | Mensagens | `GET/POST /api/conversas/:id/mensagens`, `POST /api/mensagens/enviar`, `GET /api/mensagens/:id/status` |

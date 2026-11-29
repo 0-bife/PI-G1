@@ -10,12 +10,14 @@ import { ContactService } from './contact-service.js';
 import { ConversationService } from './conversation-service.js';
 import { createAnalyticsRouter } from './analytics-routes.js';
 import {
+  ContactBlockedError,
   MessageConversationNotFoundError,
   MessageService,
   WhatsAppDeliveryError,
   assignByRotation
 } from './message-service.js';
-import { WhatsAppClient } from './whatsapp.js';
+import { MetaBlockUsersError, WhatsAppClient } from './whatsapp.js';
+import { PdfExportService, type BlockAttemptStatusNote } from './pdf-export-service.js';
 import { ReportService } from './report-service.js';
 import { SettingsService } from './settings-service.js';
 import { AutoReplyConfigService, isWithinBusinessHours } from './auto-reply-config.js';
@@ -85,6 +87,7 @@ export function createApp(
   const messages = new MessageService(db, whatsappClient, logger, autoReplyConfig, settings);
   const contacts = new ContactService(db);
   const conversations = new ConversationService(db);
+  const pdfExporter = new PdfExportService(db, config.WHATSAPP_ACCOUNT_NUMBER ?? null, whatsappClient);
   const reports = new ReportService(db);
   const auth = new AuthService(db, config.JWT_SECRET ?? '');
   const isAdmin = (req: Request) => req.authenticatedUser?.perfil === 'admin';
@@ -157,7 +160,7 @@ export function createApp(
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Expose-Headers', 'Location');
+      res.setHeader('Access-Control-Expose-Headers', 'Location, Content-Disposition');
       res.setHeader('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') return res.status(204).end();
@@ -733,6 +736,9 @@ export function createApp(
       if (error instanceof MessageConversationNotFoundError) {
         return res.status(404).json({ error: 'Conversation not found.' });
       }
+      if (error instanceof ContactBlockedError) {
+        return res.status(409).json({ error: 'Este contato está bloqueado no WhatsApp Business.' });
+      }
       if (error instanceof WhatsAppDeliveryError) {
         return res.status(502).json({ error: 'WhatsApp provider rejected the message.' });
       }
@@ -815,12 +821,232 @@ export function createApp(
       }
       return res.status(202).json({ data });
     } catch (error) {
+      if (error instanceof ContactBlockedError) {
+        return res.status(409).json({ error: 'Este contato está bloqueado no WhatsApp Business.' });
+      }
       if (error instanceof WhatsAppDeliveryError) {
         return res.status(502).json({ error: 'WhatsApp provider rejected the message.' });
       }
       logger.error('WhatsApp message processing failed.', { code: errorInfo(error).code || 'INTERNAL_ERROR' });
       return res.status(500).json({ error: 'Failed to send message.' });
     }
+  });
+
+  function mapMetaBlockError(error: MetaBlockUsersError): { status: number; code: string; error: string } {
+    switch (error.effectiveCode) {
+      case 131047:
+        return {
+          status: 409,
+          code: 'REENGAGEMENT_REQUIRED_24H',
+          error: 'Só é possível bloquear no WhatsApp contatos que enviaram mensagem nas últimas 24 horas (regra da Meta).',
+        };
+      case 131021:
+        return {
+          status: 409,
+          code: 'SELF_BLOCK_NOT_ALLOWED',
+          error: 'Não é possível bloquear o próprio número da conta WhatsApp Business.',
+        };
+      case 139101:
+        return {
+          status: 409,
+          code: 'BLOCKLIST_LIMIT_REACHED',
+          error: 'O limite de 64.000 contatos bloqueados da conta WhatsApp Business foi atingido.',
+        };
+      case 139102:
+        return {
+          status: 409,
+          code: 'BLOCKLIST_CONCURRENT_UPDATE',
+          error: 'Conflito de atualização simultânea na lista de bloqueio. Tente novamente.',
+        };
+      case 130429:
+        return {
+          status: 429,
+          code: 'META_RATE_LIMIT',
+          error: 'Limite de requisições da API Meta atingido. Aguarde alguns instantes e tente novamente.',
+        };
+      default:
+        return {
+          status: 502,
+          code: 'META_BLOCK_FAILED',
+          error: 'A API do WhatsApp/Meta recusou a operação de bloqueio no momento.',
+        };
+    }
+  }
+
+  app.post('/api/conversas/:id/bloquear', async (req: Request, res: Response) => {
+    if (!req.authenticatedUser) throw new AuthenticationError();
+    const conversationId = positiveInteger(req.params.id, 'id');
+    const body = isRecord(req.body) ? req.body : {};
+    if (Object.keys(body).length > 0) {
+      throw new RequestValidationError('O bloqueio da conversa não recebe campos no corpo da requisição.');
+    }
+    await assertConversationAccess(req, conversationId);
+    const conversation = await conversations.getConversation(conversationId);
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
+
+    if (!whatsappClient.isConfigured()) {
+      return res.status(503).json({
+        error: 'A integração com o WhatsApp/Meta não está configurada.',
+        code: 'WHATSAPP_NOT_CONFIGURED',
+      });
+    }
+
+    try {
+      const metaResult = await whatsappClient.blockUsers([{ user: conversation.telefone }]);
+      const waId = metaResult.addedUsers[0]?.wa_id ?? null;
+      const note = waId
+        ? `Denúncia registrada: contato bloqueado no WhatsApp Business (wa_id: ${waId}).`
+        : 'Denúncia registrada: contato bloqueado no WhatsApp Business.';
+      const state = await conversations.applyConversationBlockState(
+        conversationId,
+        req.authenticatedUser.id_usuario,
+        true,
+        note,
+      );
+      if (!state) return res.status(404).json({ error: 'Conversation not found.' });
+      return res.status(200).json({
+        data: {
+          id_conversa: state.id_conversa,
+          telefone: state.telefone,
+          wa_id: waId,
+          bloqueado: true,
+          atendimento_encerrado_id: state.atendimento_encerrado_id,
+        },
+      });
+    } catch (error) {
+      if (error instanceof MetaBlockUsersError) {
+        logger.error('WhatsApp Block Users API rejected block request.', {
+          httpStatus: error.statusCode,
+          providerCode: error.providerCode,
+          perUserCode: error.perUserCode,
+        });
+        const mapped = mapMetaBlockError(error);
+        return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      }
+      logger.error('Failed to block WhatsApp user.', { code: errorInfo(error).code || 'INTERNAL_ERROR' });
+      return res.status(500).json({ error: 'Failed to block user.' });
+    }
+  });
+
+  app.delete('/api/conversas/:id/bloquear', async (req: Request, res: Response) => {
+    if (!req.authenticatedUser) throw new AuthenticationError();
+    if (req.authenticatedUser.perfil !== 'admin') throw new AuthorizationError();
+    const conversationId = positiveInteger(req.params.id, 'id');
+    const conversation = await conversations.getConversation(conversationId);
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
+
+    if (!whatsappClient.isConfigured()) {
+      return res.status(503).json({
+        error: 'A integração com o WhatsApp/Meta não está configurada.',
+        code: 'WHATSAPP_NOT_CONFIGURED',
+      });
+    }
+
+    try {
+      await whatsappClient.unblockUsers([{ user: conversation.telefone }]);
+      const state = await conversations.applyConversationBlockState(
+        conversationId,
+        req.authenticatedUser.id_usuario,
+        false,
+        'Contato desbloqueado no WhatsApp Business pelo administrador.',
+      );
+      if (!state) return res.status(404).json({ error: 'Conversation not found.' });
+      return res.status(204).end();
+    } catch (error) {
+      if (error instanceof MetaBlockUsersError) {
+        logger.error('WhatsApp Block Users API rejected unblock request.', {
+          httpStatus: error.statusCode,
+          providerCode: error.providerCode,
+          perUserCode: error.perUserCode,
+        });
+        const mapped = mapMetaBlockError(error);
+        return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      }
+      logger.error('Failed to unblock WhatsApp user.', { code: errorInfo(error).code || 'INTERNAL_ERROR' });
+      return res.status(500).json({ error: 'Failed to unblock user.' });
+    }
+  });
+
+  app.get('/api/whatsapp/bloqueados', async (req: Request, res: Response) => {
+    if (req.authenticatedUser?.perfil !== 'admin') throw new AuthorizationError();
+    const allowedQuery = new Set(['limit', 'after', 'before']);
+    for (const key of Object.keys(req.query)) {
+      if (!allowedQuery.has(key)) {
+        throw new RequestValidationError('Parâmetros permitidos: limit, after, before.');
+      }
+    }
+    const limit = req.query.limit !== undefined
+      ? positiveInteger(req.query.limit, 'limit', 100)
+      : 20;
+    const after = req.query.after;
+    const before = req.query.before;
+    if (after !== undefined && (typeof after !== 'string' || !after.trim() || after.length > 512)) {
+      throw new RequestValidationError('after inválido.');
+    }
+    if (before !== undefined && (typeof before !== 'string' || !before.trim() || before.length > 512)) {
+      throw new RequestValidationError('before inválido.');
+    }
+    if (!whatsappClient.isConfigured()) {
+      return res.status(503).json({
+        error: 'A integração com o WhatsApp/Meta não está configurada.',
+        code: 'WHATSAPP_NOT_CONFIGURED',
+      });
+    }
+    try {
+      const page = await whatsappClient.getBlockedUsers({
+        limit,
+        ...(typeof after === 'string' ? { after: after.trim() } : {}),
+        ...(typeof before === 'string' ? { before: before.trim() } : {}),
+      });
+      return res.json(page);
+    } catch (error) {
+      if (error instanceof MetaBlockUsersError) {
+        logger.error('WhatsApp Block Users API rejected list request.', {
+          httpStatus: error.statusCode,
+          providerCode: error.providerCode,
+        });
+        const mapped = mapMetaBlockError(error);
+        return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      }
+      logger.error('Failed to list blocked WhatsApp users.', { code: errorInfo(error).code || 'INTERNAL_ERROR' });
+      return res.status(500).json({ error: 'Failed to list blocked users.' });
+    }
+  });
+
+  app.get('/api/conversas/:id/exportar/pdf', async (req: Request, res: Response) => {
+    if (!req.authenticatedUser) throw new AuthenticationError();
+    const conversationId = positiveInteger(req.params.id, 'id');
+    const allowedQuery = new Set(['motivoFalhaBloqueio']);
+    for (const key of Object.keys(req.query)) {
+      if (!allowedQuery.has(key)) {
+        throw new RequestValidationError('Parâmetro de consulta desconhecido.');
+      }
+    }
+    const rawReason = req.query.motivoFalhaBloqueio;
+    let blockAttemptNote: BlockAttemptStatusNote | undefined;
+    if (rawReason !== undefined) {
+      if (
+        rawReason !== 'fora_janela_24h'
+        && rawReason !== 'nao_configurado'
+        && rawReason !== 'erro_meta'
+      ) {
+        throw new RequestValidationError('motivoFalhaBloqueio inválido.');
+      }
+      blockAttemptNote = rawReason;
+    }
+
+    await assertConversationAccess(req, conversationId);
+    const pdf = await pdfExporter.generateConversationLegalPdf({
+      conversationId,
+      exportedBy: req.authenticatedUser,
+      blockAttemptNote,
+    });
+    if (!pdf) return res.status(404).json({ error: 'Conversation not found.' });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+    return res.status(200).send(pdf.buffer);
   });
 
    // Relatórios gerais do sistema (acesso exclusivo de administradores).

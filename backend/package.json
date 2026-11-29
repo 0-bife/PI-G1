@@ -17,11 +17,13 @@
   "dependencies": {
     "express": "^5.1.0",
     "jose": "^6.2.12",
-    "mysql2": "^3.14.0"
+    "mysql2": "^3.14.0",
+    "pdfkit": "^0.15.2"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.5",
+    "@types/pdfkit": "^0.13.6",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^5.0.3"
