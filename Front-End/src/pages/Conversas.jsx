@@ -4,6 +4,9 @@ import {
   ArrowLeft,
   Building2,
   CheckCircle2,
+  Film,
+  Image,
+  Mic,
   MoreHorizontal,
   Paperclip,
   Phone,
@@ -21,6 +24,7 @@ import {
   closeAssignment,
   createAnnotation,
   createConversation,
+  fetchMessageMediaUrl,
   getConversation,
   getConversationAnnotations,
   getConversationAttendances,
@@ -33,6 +37,7 @@ import {
   openAttendance,
   searchConversations,
   sendMessage,
+  sendMediaMessage,
   updateAttendanceStatus,
 } from '../api.ts';
 
@@ -72,8 +77,129 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const messagesRef = useRef(null);
+  const [selectedAttachment, setSelectedAttachment] = useState(null);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState(null);
+  const fileInputRef = useRef(null);
+  const attachMenuRef = useRef(null);
   const isAdmin = user?.perfil === 'admin';
   const canCreate = isAdmin;
+  const ATTACHMENT_LIMITS = {
+    image: {
+      maxBytes: 5 * 1024 * 1024,
+      accept: 'image/jpeg,image/png,.jpg,.jpeg,.png',
+      label: 'Imagem (JPEG/PNG, até 5 MB)',
+    },
+    video: {
+      maxBytes: 16 * 1024 * 1024,
+      accept: 'video/mp4,video/3gpp,.mp4,.3gp',
+      label: 'Vídeo (MP4/3GP, até 16 MB)',
+    },
+    audio: {
+      maxBytes: 16 * 1024 * 1024,
+      accept: 'audio/mpeg,audio/ogg,audio/mp4,audio/aac,audio/amr,.mp3,.ogg,.m4a,.aac,.amr',
+      label: 'Áudio (MP3/OGG/M4A/AAC/AMR, até 16 MB)',
+    },
+  };
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function detectMediaType(file) {
+    const mime = (file?.type || '').split(';')[0].trim().toLowerCase();
+    if (['image/jpeg', 'image/png'].includes(mime)) return 'image';
+    if (['video/mp4', 'video/3gpp'].includes(mime)) return 'video';
+    if (['audio/aac', 'audio/mp4', 'audio/x-m4a', 'audio/m4a', 'audio/mpeg', 'audio/mp3', 'audio/amr', 'audio/ogg', 'application/ogg', 'audio/x-aac'].includes(mime)) {
+      return 'audio';
+    }
+    const ext = file?.name?.split('.').pop()?.toLowerCase();
+    if (['jpg', 'jpeg', 'png'].includes(ext)) return 'image';
+    if (['mp4', '3gp'].includes(ext)) return 'video';
+    if (['mp3', 'ogg', 'm4a', 'aac', 'amr'].includes(ext)) return 'audio';
+    return null;
+  }
+
+  function MessageMedia({ message, onOpenImage }) {
+    const [mediaUrl, setMediaUrl] = useState(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+      let active = true;
+      let objectUrl = null;
+      setMediaUrl(null);
+      setFailed(false);
+
+      if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
+        return undefined;
+      }
+
+      fetchMessageMediaUrl(message.id_mensagem)
+        .then((url) => {
+          if (!active) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          objectUrl = url;
+          setMediaUrl(url);
+        })
+        .catch(() => {
+          if (active) setFailed(true);
+        });
+
+      return () => {
+        active = false;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      };
+    }, [message.id_mensagem, message.referencia_midia, message.tipo]);
+
+    if (!message.referencia_midia || !['image', 'video', 'audio'].includes(message.tipo)) {
+      return null;
+    }
+
+    if (failed) {
+      return <span className="media-fallback">[Mídia indisponível ou expirada]</span>;
+    }
+
+    if (!mediaUrl) {
+      return <span className="media-loading">Carregando {message.tipo}...</span>;
+    }
+
+    if (message.tipo === 'image') {
+      return (
+        <div className="message-media">
+          <button
+            type="button"
+            className="media-image-btn"
+            onClick={() => onOpenImage(mediaUrl)}
+            title="Ampliar imagem"
+          >
+            <img src={mediaUrl} alt={message.conteudo || 'Imagem recebida'} />
+          </button>
+        </div>
+      );
+    }
+
+    if (message.tipo === 'video') {
+      return (
+        <div className="message-media">
+          <video controls playsInline preload="metadata" src={mediaUrl} />
+        </div>
+      );
+    }
+
+    if (message.tipo === 'audio') {
+      return (
+        <div className="message-media">
+          <audio controls preload="metadata" src={mediaUrl} />
+        </div>
+      );
+    }
+
+    return null;
+  }
 
   useEffect(() => {
     let active = true;
@@ -264,6 +390,24 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
     };
   }, [selectedId]);
 
+  useEffect(() => {
+    setSelectedAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setShowAttachMenu(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    function handleOutsideClick(event) {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(event.target)) {
+        setShowAttachMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
   const filteredConversations = useMemo(() => {
     if (searchTerm.trim()) return searchResults?.conversas ?? [];
     const query = searchTerm.trim().toLocaleLowerCase();
@@ -298,9 +442,97 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
     setMobileView('chat');
   }
 
+  function clearAttachment() {
+    setSelectedAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
+  function selectAttachmentFile(file, forcedType = null) {
+    if (!file) return;
+    const mediaType = forcedType || detectMediaType(file);
+    if (!mediaType) {
+      setError('Formato não suportado. Use JPEG/PNG (imagem), MP4/3GP (vídeo) ou MP3/OGG/M4A/AAC/AMR (áudio).');
+      return;
+    }
+    const rule = ATTACHMENT_LIMITS[mediaType];
+    if (file.size > rule.maxBytes) {
+      setError(`Arquivo muito grande. ${rule.label}.`);
+      return;
+    }
+    setError('');
+    setSelectedAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return {
+        file,
+        mediaType,
+        previewUrl: URL.createObjectURL(file),
+      };
+    });
+    if (mediaType === 'audio') setMessageText('');
+  }
+
+  function triggerFilePicker(type) {
+    setShowAttachMenu(false);
+    if (!fileInputRef.current) return;
+    fileInputRef.current.accept = ATTACHMENT_LIMITS[type].accept;
+    fileInputRef.current.dataset.expectedType = type;
+    fileInputRef.current.click();
+  }
+
+  function handleFileChange(event) {
+    const file = event.target.files?.[0];
+    const expectedType = event.target.dataset.expectedType || null;
+    if (file) selectAttachmentFile(file, expectedType && detectMediaType(file) === expectedType ? expectedType : null);
+    event.target.value = '';
+  }
+
+  function handlePaste(event) {
+    const item = Array.from(event.clipboardData?.items || []).find((entry) => entry.kind === 'file');
+    if (!item) return;
+    const file = item.getAsFile();
+    if (file) {
+      event.preventDefault();
+      selectAttachmentFile(file);
+    }
+  }
+
   async function handleSendMessage(event) {
     event.preventDefault();
-    if (!selected || !messageText.trim()) return;
+    if (!selected) return;
+
+    if (selectedAttachment) {
+      setBusy(true);
+      setError('');
+      try {
+        const caption = selectedAttachment.mediaType === 'audio' ? '' : messageText.trim();
+        const result = await sendMediaMessage(selected.id_conversa, {
+          file: selectedAttachment.file,
+          tipo: selectedAttachment.mediaType,
+          legenda: caption || undefined,
+        });
+        clearAttachment();
+        setMessageText('');
+        setMessages((current) => [...current, {
+          ...result.data,
+          data_hora: new Date().toISOString(),
+          nome_usuario: user?.nome ?? null,
+        }]);
+        notifyAlertsRefresh();
+        requestAnimationFrame(() => {
+          messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: 'smooth' });
+        });
+      } catch (requestError) {
+        setError(requestError.message);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (!messageText.trim()) return;
 
     setBusy(true);
     setError('');
@@ -313,6 +545,9 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
         nome_usuario: user?.nome ?? null,
       }]);
       notifyAlertsRefresh();
+      requestAnimationFrame(() => {
+        messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: 'smooth' });
+      });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -609,40 +844,112 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                 {messages.length === 0 && (
                   <p className="empty-state">Nenhuma mensagem nesta conversa.</p>
                 )}
-                {messages.map((message) => (
+                {messages.map((message) => {
+                  const isMedia = ['image', 'video', 'audio'].includes(message.tipo) && Boolean(message.referencia_midia);
+                  return (
                   <div
                     key={message.id_mensagem}
                     ref={focusMessage}
                     data-message-id={message.id_mensagem}
                     className={`message ${message.origem === 'contato' ? 'received' : 'sent'} ${message.origem === 'chatbot' ? 'chatbot' : ''}`}
                   >
-                    <span className="message-body">{message.conteudo || `[${message.tipo}]`}</span>
-                    <small>
-                      {message.origem === 'chatbot'
-                        ? 'Automática · '
-                        : message.nome_usuario
-                          ? `${message.nome_usuario} · `
-                          : ''}
-                      {displayDate(message.data_hora)}
+                    <MessageMedia message={message} onOpenImage={setLightboxUrl} />
+                      {message.conteudo ? (
+                        <span className="message-body">{message.conteudo}</span>
+                      ) : !isMedia ? (
+                        <span className="message-body">{`[${message.tipo}]`}</span>
+                      ) : null}
+                      <small>
+                        {message.origem === 'chatbot'
+                          ? 'Automática · '
+                          : message.nome_usuario
+                            ? `${message.nome_usuario} · `
+                            : ''}
+                        {displayDate(message.data_hora)}
                     </small>
                   </div>
-                ))}
+                  );
+                })}
               </div>
+              {selectedAttachment && (
+                <div className="attachment-preview">
+                  <div className="attachment-preview-media">
+                    {selectedAttachment.mediaType === 'image' && (
+                      <img src={selectedAttachment.previewUrl} alt="Prévia da imagem" />
+                    )}
+                    {selectedAttachment.mediaType === 'video' && (
+                      <video controls src={selectedAttachment.previewUrl} />
+                    )}
+                    {selectedAttachment.mediaType === 'audio' && (
+                      <audio controls src={selectedAttachment.previewUrl} />
+                    )}
+                  </div>
+                  <div className="attachment-preview-info">
+                    <strong>{selectedAttachment.file.name}</strong>
+                    <span>{formatFileSize(selectedAttachment.file.size)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="attachment-remove"
+                    aria-label="Remover anexo"
+                    onClick={clearAttachment}
+                    disabled={busy}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
+
               <form className="message-box" onSubmit={handleSendMessage}>
-                {/*}button type="button" aria-label="Anexar arquivo" disabled>
-                  <Paperclip size={20} />
-                </button>*/}
+                <div className="attach-menu-wrap" ref={attachMenuRef}>
+                  <button
+                    type="button"
+                    className="attach-button"
+                    aria-label="Anexar arquivo"
+                    disabled={busy}
+                    onClick={() => setShowAttachMenu((open) => !open)}
+                  >
+                    <Paperclip size={20} />
+                  </button>
+                  {showAttachMenu && (
+                    <div className="attach-menu">
+                      <button type="button" onClick={() => triggerFilePicker('image')}>
+                        <Image size={16} /> Imagem
+                      </button>
+                      <button type="button" onClick={() => triggerFilePicker('video')}>
+                        <Film size={16} /> Vídeo
+                      </button>
+                      <button type="button" onClick={() => triggerFilePicker('audio')}>
+                        <Mic size={16} /> Áudio
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    hidden
+                    onChange={handleFileChange}
+                  />
+                </div>
                 <input
                   type="text"
-                  placeholder="Digite uma mensagem..."
+                  placeholder={
+                    selectedAttachment?.mediaType === 'audio'
+                      ? 'Áudio pronto para envio (sem legenda)...'
+                      : selectedAttachment
+                        ? 'Adicione uma legenda (opcional)...'
+                        : 'Digite uma mensagem...'
+                  }
+                  disabled={busy || selectedAttachment?.mediaType === 'audio'}
                   value={messageText}
                   onChange={(event) => setMessageText(event.target.value)}
+                  onPaste={handlePaste}
                 />
                 <button
                   className="send-button"
                   type="submit"
                   aria-label="Enviar mensagem"
-                  disabled={busy || !messageText.trim()}
+                  disabled={busy || (!messageText.trim() && !selectedAttachment)}
                 >
                   <Send size={19} />
                 </button>
@@ -835,6 +1142,14 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           </section>
         )}
       </div>
+      {lightboxUrl && (
+        <div className="media-lightbox" onClick={() => setLightboxUrl(null)} role="dialog" aria-modal="true">
+          <button type="button" className="lightbox-close" aria-label="Fechar imagem" onClick={() => setLightboxUrl(null)}>
+            <X size={22} />
+          </button>
+          <img src={lightboxUrl} alt="Imagem ampliada" onClick={(event) => event.stopPropagation()} />
+        </div>
+      )}
     </>
   );
 }

@@ -52,6 +52,7 @@ export interface Message {
   conteudo: string | null;
   origem: string;
   status: string;
+  referencia_midia?: string | null;
   tipo: string;
   FK_CONVERSA_id_conversa: number;
   nome_usuario: string | null;
@@ -139,7 +140,9 @@ async function request<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+  if (options.body !== undefined && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
 
   const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
   if (token && path.startsWith('/api/')) headers.set('Authorization', `Bearer ${token}`);
@@ -177,6 +180,7 @@ async function request<T>(
       403: 'Seu perfil não tem permissão para realizar esta ação (admin ou atendente).',
       404: 'O recurso ou a conversa não foi encontrado.',
       409: payload?.error ?? 'Conflito no atendimento. Atualize a conversa e tente novamente.',
+      413: payload?.error ?? 'O arquivo excede o tamanho máximo permitido.',
       502: 'A integração com o WhatsApp/Meta está indisponível no momento.',
       503: 'A integração com o WhatsApp/Meta está indisponível no momento.',
     };
@@ -271,6 +275,42 @@ export function sendMessage(id: number, conteudo: string): Promise<{ data: Messa
     method: 'POST',
     body: JSON.stringify({ tipo: 'text', conteudo }),
   });
+}
+
+export function sendMediaMessage(
+  conversationId: number,
+  input: { file: File; tipo?: 'image' | 'video' | 'audio'; legenda?: string },
+): Promise<{ data: Message }> {
+  const formData = new FormData();
+  formData.append('arquivo', input.file);
+  if (input.tipo) formData.append('tipo', input.tipo);
+  if (input.legenda?.trim()) formData.append('legenda', input.legenda.trim());
+
+  return request<{ data: Message }>(`/api/conversas/${conversationId}/mensagens/midia`, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function fetchMessageMediaUrl(messageId: number): Promise<string> {
+  const headers = new Headers();
+  const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/mensagens/${messageId}/midia`, { headers });
+  } catch {
+    throw new ApiError('Não foi possível baixar a mídia.', 0);
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) handleUnauthorized();
+    throw new ApiError('Não foi possível carregar a mídia.', response.status);
+  }
+
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
 }
 
 export function getConversationAnnotations(id: number, page = 1, limit = 20): Promise<Page<Annotation>> {
