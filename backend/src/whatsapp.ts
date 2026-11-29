@@ -298,6 +298,90 @@ export class WhatsAppClient {
     return messageId;
   }
 
+<<<<<<< HEAD
+=======
+  private async mutateBlockList(
+    method: 'POST' | 'DELETE',
+    users: MetaBlockUserInput[],
+  ): Promise<MetaBlockUsersResult> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+    const normalizedUsers = validateBlockUsersPayload(users);
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/block_users`,
+      {
+        method,
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          block_users: normalizedUsers,
+        }),
+      },
+    );
+
+    const result: unknown = await response.json().catch(() => null);
+    const bodyObj = isObjectRecord(result) ? result : {};
+    const blockObj = isObjectRecord(bodyObj.block_users) ? bodyObj.block_users : {};
+    const addedUsers = normalizeBlockEntries(blockObj.added_users);
+    const removedUsers = normalizeBlockEntries(blockObj.removed_users);
+    const failedUsers = normalizeFailedEntries(blockObj.failed_users);
+    const providerError = isObjectRecord(bodyObj.error) ? bodyObj.error : null;
+    const providerCode = providerError && Number.isInteger(providerError.code)
+      ? Number(providerError.code)
+      : null;
+    const perUserCode = failedUsers[0]?.errors?.[0]?.code ?? null;
+
+    if (!response.ok || failedUsers.length > 0) {
+      throw new MetaBlockUsersError(
+        method === 'POST'
+          ? 'WhatsApp API rejected blocking one or more users.'
+          : 'WhatsApp API rejected unblocking one or more users.',
+        {
+          statusCode: response.ok ? 400 : response.status,
+          providerCode,
+          perUserCode,
+        },
+      );
+    }
+
+    return { addedUsers, removedUsers, failedUsers };
+  }
+
+  async blockUsers(users: MetaBlockUserInput[]): Promise<MetaBlockUsersResult> {
+    return this.mutateBlockList('POST', users);
+  }
+
+  async unblockUsers(users: MetaBlockUserInput[]): Promise<MetaBlockUsersResult> {
+    return this.mutateBlockList('DELETE', users);
+  }
+
+  async getBlockedUsers(options: {
+    limit?: number;
+    after?: string;
+    before?: string;
+  } = {}): Promise<MetaBlockedUsersPage> {
+    if (!this.isConfigured()) {
+      throw new Error('WhatsApp API credentials are not configured.');
+    }
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.after) params.set('after', options.after);
+    if (options.before) params.set('before', options.before);
+    const qs = params.toString();
+
+    const response = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/block_users${qs ? `?${qs}` : ''}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
   async uploadMedia(fileBuffer: Buffer, mimeType: string, filename: string): Promise<string> {
     if (!this.isConfigured()) {
       throw new Error('WhatsApp API credentials are not configured.');
@@ -371,6 +455,7 @@ export class WhatsAppClient {
       },
     );
 
+<<<<<<< HEAD
     if (!response.ok) {
       const result = await response.json().catch(() => null);
       const providerError = result?.error;
@@ -473,6 +558,8 @@ export class WhatsAppClient {
       },
     );
 
+=======
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
     if (!response.ok) {
       const result: unknown = await response.json().catch(() => null);
       const bodyObj = isObjectRecord(result) ? result : {};
@@ -515,7 +602,79 @@ export class WhatsAppClient {
     };
   }
 
+<<<<<<< HEAD
   async downloadMedia(mediaId: string): Promise<DownloadedMedia> {
+=======
+  async downloadMedia(mediaId: string): Promise<DownloadedMedia | null> {
+    if (!this.isConfigured() || !mediaId || typeof mediaId !== 'string') return null;
+
+    const metaRes = await this.fetch(
+      `https://graph.facebook.com/${this.graphApiVersion}/${encodeURIComponent(mediaId.trim())}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+      },
+    ).catch(() => null);
+
+    if (!metaRes || !metaRes.ok) return null;
+    const metadata: unknown = await metaRes.json().catch(() => null);
+    if (!isObjectRecord(metadata) || typeof metadata.url !== 'string') return null;
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(metadata.url);
+    } catch {
+      return null;
+    }
+    if (parsedUrl.protocol !== 'https:') return null;
+
+    const mimeType = typeof metadata.mime_type === 'string' ? metadata.mime_type.toLowerCase() : '';
+    if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') {
+      return null;
+    }
+
+    if (typeof metadata.file_size === 'number' && metadata.file_size > MAX_MEDIA_BYTES) {
+      return null;
+    }
+
+    const binaryRes = await this.fetch(parsedUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+      },
+    }).catch(() => null);
+
+    if (!binaryRes || !binaryRes.ok) return null;
+    const arrayBuffer = await binaryRes.arrayBuffer().catch(() => null);
+    if (!arrayBuffer || arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_MEDIA_BYTES) {
+      return null;
+    }
+
+    return {
+      buffer: Buffer.from(arrayBuffer),
+      mimeType,
+      ...(typeof metadata.sha256 === 'string' ? { sha256: metadata.sha256 } : {}),
+      const result = await response.json().catch(() => null);
+      const providerError = result?.error;
+      const error = new Error('WhatsApp API rejected the media message.');
+      Object.assign(error, { statusCode: response.status });
+      if (Number.isInteger(providerError?.code)) Object.assign(error, { providerCode: providerError.code });
+      if (Number.isInteger(providerError?.error_subcode)) {
+        Object.assign(error, { providerSubcode: providerError.error_subcode });
+      }
+      throw error;
+    }
+
+    const result = await response.json();
+    const messageId = result.messages?.[0]?.id;
+    if (!messageId) throw new Error('WhatsApp API response did not include a message ID.');
+    return messageId;
+  }
+
+  async downloadMedia(mediaId: string): Promise<{ buffer: Buffer; mimeType: string }> {
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
     if (!this.accessToken || !this.graphApiVersion) {
       throw new Error('WhatsApp API credentials are not configured.');
     }
@@ -564,12 +723,19 @@ export class WhatsAppClient {
 
     const arrayBuffer = await fileResponse.arrayBuffer();
     const mimeType = fileResponse.headers.get('content-type')
+<<<<<<< HEAD
       || (typeof metaObj?.mime_type === 'string' ? metaObj.mime_type : 'application/octet-stream');
+=======
+      || (typeof metaJson?.mime_type === 'string' ? metaJson.mime_type : 'application/octet-stream');
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
 
     return {
       buffer: Buffer.from(arrayBuffer),
       mimeType,
+<<<<<<< HEAD
       ...(typeof metaObj?.sha256 === 'string' ? { sha256: metaObj.sha256 } : {}),
+=======
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
     };
   }
 

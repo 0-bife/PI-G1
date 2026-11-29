@@ -184,10 +184,19 @@ async function request<T>(
       403: 'Seu perfil não tem permissão para realizar esta ação (admin ou atendente).',
       404: 'O recurso ou a conversa não foi encontrado.',
       409: payload?.error ?? 'Conflito no atendimento. Atualize a conversa e tente novamente.',
+<<<<<<< HEAD
       413: payload?.error ?? 'O arquivo excede o tamanho máximo permitido.',
       429: payload?.error ?? 'Limite de requisições atingido na API da Meta. Aguarde e tente novamente.',
       502: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
       503: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
+=======
+      429: payload?.error ?? 'Limite de requisições atingido na API da Meta. Aguarde e tente novamente.',
+      502: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
+      503: payload?.error ?? 'A integração com o WhatsApp/Meta está indisponível no momento.',
+      413: payload?.error ?? 'O arquivo excede o tamanho máximo permitido.',
+      502: 'A integração com o WhatsApp/Meta está indisponível no momento.',
+      503: 'A integração com o WhatsApp/Meta está indisponível no momento.',
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
     };
     throw new ApiError(
       messages[response.status] ?? payload?.error ?? `Erro na requisição (${response.status}).`,

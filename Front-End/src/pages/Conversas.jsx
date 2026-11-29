@@ -43,8 +43,13 @@ import {
   openAttendance,
   searchConversations,
   sendMessage,
+<<<<<<< HEAD
   sendMediaMessage,
   unblockConversationUser,
+=======
+  unblockConversationUser,
+  sendMediaMessage,
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
   updateAttendanceStatus,
 } from '../api.ts';
 
@@ -1164,6 +1169,16 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                           ? 'Adicione uma legenda (opcional)...'
                           : 'Digite uma mensagem...'
                   }
+<<<<<<< HEAD
+=======
+                    selectedAttachment?.mediaType === 'audio'
+                      ? 'Áudio pronto para envio (sem legenda)...'
+                      : selectedAttachment
+                        ? 'Adicione uma legenda (opcional)...'
+                        : 'Digite uma mensagem...'
+                  }
+                  disabled={busy || selectedAttachment?.mediaType === 'audio'}
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
                   value={messageText}
                   disabled={busy || Boolean(selected.bloqueado) || selectedAttachment?.mediaType === 'audio'}
                   onChange={(event) => setMessageText(event.target.value)}
@@ -1173,7 +1188,12 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
                   className="send-button"
                   type="submit"
                   aria-label="Enviar mensagem"
+<<<<<<< HEAD
                   disabled={busy || Boolean(selected.bloqueado) || (!messageText.trim() && !selectedAttachment)}
+=======
+                  disabled={busy || Boolean(selected.bloqueado) || !messageText.trim()}
+                  disabled={busy || (!messageText.trim() && !selectedAttachment)}
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
                 >
                   <Send size={19} />
                 </button>
@@ -1391,6 +1411,7 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           </section>
         )}
       </div>
+<<<<<<< HEAD
       {lightboxUrl && (
         <div className="media-lightbox" onClick={() => setLightboxUrl(null)} role="dialog" aria-modal="true">
           <button type="button" className="lightbox-close" aria-label="Fechar imagem" onClick={() => setLightboxUrl(null)}>
@@ -1399,6 +1420,8 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           <img src={lightboxUrl} alt="Imagem ampliada" onClick={(event) => event.stopPropagation()} />
         </div>
       )}
+=======
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
 
       <dialog
         ref={reportDialogRef}
@@ -1453,6 +1476,17 @@ export default function Conversations({ user, focusId, onFocusHandled }) {
           </div>
         )}
       </dialog>
+<<<<<<< HEAD
+=======
+      {lightboxUrl && (
+        <div className="media-lightbox" onClick={() => setLightboxUrl(null)} role="dialog" aria-modal="true">
+          <button type="button" className="lightbox-close" aria-label="Fechar imagem" onClick={() => setLightboxUrl(null)}>
+            <X size={22} />
+          </button>
+          <img src={lightboxUrl} alt="Imagem ampliada" onClick={(event) => event.stopPropagation()} />
+        </div>
+      )}
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
     </>
   );
 }

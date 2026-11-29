@@ -19,9 +19,16 @@
     "@types/multer": "^2.3.0",
     "express": "^5.1.0",
     "jose": "^6.2.12",
+<<<<<<< HEAD
     "multer": "^2.5.0",
     "mysql2": "^3.14.0",
     "pdfkit": "^0.15.2"
+=======
+    "mysql2": "^3.14.0",
+    "pdfkit": "^0.15.2"
+    "multer": "^2.5.0",
+    "mysql2": "^3.14.0"
+>>>>>>> 7af91e5e15fe521552d1d67f6e8138fcb0b1b108
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

@@ -2607,195 +2607,7 @@ th {
   font-weight: 600;
 }
 
-.attach-menu-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.attach-button {
-  background: var(--soft);
-  color: var(--ink);
-  border: 1px solid var(--line) !important;
-}
-
-.attach-button:hover:not(:disabled) {
-  background: #ebe5ce;
-}
-
-.message-box .send-button {
-  background: var(--accent);
-  color: #26324c;
-}
-
-.message-box .send-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.attach-menu {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 0;
-  z-index: 15;
-  min-width: 150px;
-  padding: 6px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--white);
-  box-shadow: var(--shadow);
-  display: grid;
-  gap: 4px;
-}
-
-.attach-menu button {
-  width: 100%;
-  height: auto;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  justify-content: flex-start;
-  gap: 9px;
-}
-
-.attach-menu button:hover {
-  background: var(--soft);
-}
-
-.attachment-preview {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 24px;
-  background: var(--soft);
-  border-top: 1px solid var(--line);
-}
-
-.attachment-preview-media img,
-.attachment-preview-media video {
-  max-width: 96px;
-  max-height: 72px;
-  border-radius: 8px;
-  object-fit: cover;
-  display: block;
-}
-
-.attachment-preview-media audio {
-  max-width: 240px;
-  height: 36px;
-}
-
-.attachment-preview-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.attachment-preview-info strong,
-.attachment-preview-info span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment-preview-info strong {
-  font-size: 14px;
-}
-
-.attachment-preview-info span {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.attachment-remove {
-  border: 1px solid var(--line);
-  background: var(--white);
-  color: var(--ink);
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-}
-
-.message-media {
-  margin-bottom: 6px;
-}
-
-.media-image-btn {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  display: block;
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.message-media img {
-  display: block;
-  max-width: 280px;
-  max-height: 280px;
-  width: 100%;
-  object-fit: cover;
-  border-radius: 10px;
-}
-
-.message-media video {
-  display: block;
-  max-width: 300px;
-  max-height: 260px;
-  width: 100%;
-  border-radius: 10px;
-  background: #000;
-}
-
-.message-media audio {
-  display: block;
-  max-width: 280px;
-  height: 40px;
-}
-
-.media-loading,
-.media-fallback {
-  display: block;
-  font-size: 13px;
-  color: #4b4f56;
-  margin-bottom: 4px;
-}
-
-.media-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  background: rgba(20, 24, 31, 0.85);
-  display: grid;
-  place-items: center;
-  padding: 24px;
-}
-
-.media-lightbox img {
-  max-width: 92vw;
-  max-height: 88vh;
-  border-radius: 12px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-}
-
-.lightbox-close {
-  position: fixed;
-  top: 20px;
-  right: 20px;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 0;
-  background: rgba(255, 255, 255, 0.9);
-  color: var(--ink);
-  display: grid;
-  place-items: center;
-}
+<<<<<<<<< Temporary merge branch 1
 
 /* Denúncia, bloqueio via API Meta e exportação legal em PDF */
 .api-notice {
@@ -3028,3 +2840,194 @@ th {
     padding: 0 9px;
   }
 }
+=========
+.attach-menu-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.attach-button {
+  background: var(--soft);
+  color: var(--ink);
+  border: 1px solid var(--line) !important;
+}
+
+.attach-button:hover:not(:disabled) {
+  background: #ebe5ce;
+}
+
+.message-box .send-button {
+  background: var(--accent);
+  color: #26324c;
+}
+
+.message-box .send-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.attach-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 15;
+  min-width: 150px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--white);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 4px;
+}
+
+.attach-menu button {
+  width: 100%;
+  height: auto;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  justify-content: flex-start;
+  gap: 9px;
+}
+
+.attach-menu button:hover {
+  background: var(--soft);
+}
+
+.attachment-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 24px;
+  background: var(--soft);
+  border-top: 1px solid var(--line);
+}
+
+.attachment-preview-media img,
+.attachment-preview-media video {
+  max-width: 96px;
+  max-height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+}
+
+.attachment-preview-media audio {
+  max-width: 240px;
+  height: 36px;
+}
+
+.attachment-preview-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.attachment-preview-info strong,
+.attachment-preview-info span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-preview-info strong {
+  font-size: 14px;
+}
+
+.attachment-preview-info span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.attachment-remove {
+  border: 1px solid var(--line);
+  background: var(--white);
+  color: var(--ink);
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+}
+
+.message-media {
+  margin-bottom: 6px;
+}
+
+.media-image-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  display: block;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.message-media img {
+  display: block;
+  max-width: 280px;
+  max-height: 280px;
+  width: 100%;
+  object-fit: cover;
+  border-radius: 10px;
+}
+
+.message-media video {
+  display: block;
+  max-width: 300px;
+  max-height: 260px;
+  width: 100%;
+  border-radius: 10px;
+  background: #000;
+}
+
+.message-media audio {
+  display: block;
+  max-width: 280px;
+  height: 40px;
+}
+
+.media-loading,
+.media-fallback {
+  display: block;
+  font-size: 13px;
+  color: #4b4f56;
+  margin-bottom: 4px;
+}
+
+.media-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(20, 24, 31, 0.85);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.media-lightbox img {
+  max-width: 92vw;
+  max-height: 88vh;
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.lightbox-close {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+}
+>>>>>>>>> Temporary merge branch 2
