@@ -19,6 +19,9 @@ Pequenas empresas usam o WhatsApp como principal canal de comunicação com os c
 - **Notas internas** por conversa, nunca enviadas ao WhatsApp.
 - **Histórico de status das mensagens:** enviada, entregue, lida ou falha.
 - **Relatórios e dashboard (admin) e alertas:** tempo médio de resposta (após mensagem automática inicial), tempo médio de atendimento, conversas totais e ativas com filtros por usuário, período e etiqueta, gráficos de seção de círculo, taxa de conclusão, SLA, ranking de atendentes e usuários (baseado nas métricas do dashboard) e conversas sem resposta.
+- Melhorias: 
+    - Botão de denúncia de mensagens suspeitas, exporta a conversa em pdf para registro e bloqueia o contato no WhatsApp Business.
+    - Identificamos a necessidade de incluir o suporte a imagens, áudios.
 
 ## Tecnologias
 
