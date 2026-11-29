@@ -5,7 +5,7 @@ import { SignJWT } from 'jose';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Pool } from 'mysql2/promise';
 import { createApp } from '../src/app.js';
-import { WhatsAppClient } from '../src/whatsapp.js';
+import { MetaBlockUsersError, WhatsAppClient } from '../src/whatsapp.js';
 
 type TestValue = string | number | null;
 interface MemoryContact {
@@ -105,9 +105,9 @@ class MemoryDatabase {
           }
           return [{ insertId: contact.id_contato }, []];
         }
-        if (sql.startsWith('SELECT id_contato FROM CONTATO')) {
+        if (sql.startsWith('SELECT id_contato') && sql.includes('FROM CONTATO')) {
           const contact = db.contacts.find((row) => row.telefone === values[0]);
-          return [contact ? [{ id_contato: contact.id_contato }] : [], []];
+          return [contact ? [{ id_contato: contact.id_contato, bloqueado: false }] : [], []];
         }
         if (sql.startsWith('INSERT INTO CONVERSA')) {
           let conversation = db.conversations.find((row) => row.contactId === values[0]);
@@ -124,7 +124,7 @@ class MemoryDatabase {
           const conversation = db.conversations.find((row) => row.contactId === values[0]);
           return [conversation ? [{ id_conversa: conversation.id_conversa }] : [], []];
         }
-        if (sql.startsWith('SELECT v.id_conversa, c.telefone FROM CONVERSA')) {
+        if (sql.startsWith('SELECT v.id_conversa, c.telefone') && sql.includes('FROM CONVERSA')) {
           const conversation = db.conversations.find((row) => row.id_conversa === values[0]);
           const contact = conversation
             ? db.contacts.find((row) => row.id_contato === conversation.contactId)
@@ -132,6 +132,7 @@ class MemoryDatabase {
           return [conversation && contact ? [{
             id_conversa: conversation.id_conversa,
             telefone: contact.telefone,
+            bloqueado: false,
           }] : [], []];
         }
         if (sql.startsWith('SELECT id_atendimento') && sql.includes('FROM ATENDIMENTO')) {
@@ -684,4 +685,123 @@ test('WhatsApp client extracts only numeric Meta error diagnostics', async () =>
     providerSubcode: 2494010,
   });
   expect(error.message).not.toContain('Sensitive provider response');
+});
+
+test('WhatsApp client blocks, unblocks and lists blocked users using Meta Block Users API', async () => {
+  const fetchImpl = vi.fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        messaging_product: 'whatsapp',
+        block_users: {
+          added_users: [{ input: '+16505551234', wa_id: '16505551234' }],
+        },
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        messaging_product: 'whatsapp',
+        block_users: {
+          removed_users: [{ input: '+16505551234', wa_id: '16505551234' }],
+        },
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ messaging_product: 'whatsapp', wa_id: '16505551234' }],
+        paging: { cursors: { after: 'cur-after', before: 'cur-before' } },
+      }),
+    });
+
+  const client = new WhatsAppClient({
+    WHATSAPP_ACCESS_TOKEN: 'secret-token',
+    WHATSAPP_PHONE_NUMBER_ID: '106540352242922',
+    WHATSAPP_API_VERSION: 'v27.0',
+  }, fetchImpl);
+
+  const blocked = await client.blockUsers([{ user: '+16505551234' }]);
+  expect(blocked.addedUsers).toEqual([{ input: '+16505551234', wa_id: '16505551234' }]);
+  expect(fetchImpl).toHaveBeenNthCalledWith(
+    1,
+    'https://graph.facebook.com/v27.0/106540352242922/block_users',
+    expect.objectContaining({
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer secret-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        block_users: [{ user: '+16505551234' }],
+      }),
+    }),
+  );
+
+  const unblocked = await client.unblockUsers([{ user: '+16505551234' }]);
+  expect(unblocked.removedUsers).toEqual([{ input: '+16505551234', wa_id: '16505551234' }]);
+  expect(fetchImpl).toHaveBeenNthCalledWith(
+    2,
+    'https://graph.facebook.com/v27.0/106540352242922/block_users',
+    expect.objectContaining({ method: 'DELETE' }),
+  );
+
+  const list = await client.getBlockedUsers({ limit: 10, after: 'cur-1' });
+  expect(list.data).toEqual([{ messaging_product: 'whatsapp', wa_id: '16505551234' }]);
+  expect(list.paging?.cursors?.after).toBe('cur-after');
+  expect(fetchImpl).toHaveBeenNthCalledWith(
+    3,
+    'https://graph.facebook.com/v27.0/106540352242922/block_users?limit=10&after=cur-1',
+    expect.objectContaining({
+      method: 'GET',
+      headers: { Authorization: 'Bearer secret-token' },
+    }),
+  );
+});
+
+test('WhatsApp client surfaces per-user Meta error codes (e.g. 131047 24h window) without leaking provider strings', async () => {
+  const fetchImpl = vi.fn().mockResolvedValue({
+    ok: false,
+    status: 400,
+    json: async () => ({
+      messaging_product: 'whatsapp',
+      block_users: {
+        added_users: [],
+        failed_users: [
+          {
+            input: '+14155559876',
+            errors: [
+              {
+                message: 'Sensitive message Re-engagement required',
+                code: 131047,
+                error_data: { details: 'User has not messaged in the last 24 hours' },
+              },
+            ],
+          },
+        ],
+      },
+      error: {
+        message: '(#139100) Failed to block/unblock users',
+        type: 'OAuthException',
+        code: 139100,
+      },
+    }),
+  });
+
+  const client = new WhatsAppClient({
+    WHATSAPP_ACCESS_TOKEN: 'secret-token',
+    WHATSAPP_PHONE_NUMBER_ID: '106540352242922',
+    WHATSAPP_API_VERSION: 'v27.0',
+  }, fetchImpl);
+
+  const err = await client.blockUsers([{ user: '+14155559876' }]).catch((reason) => reason);
+  expect(err).toBeInstanceOf(MetaBlockUsersError);
+  expect(err.providerCode).toBe(139100);
+  expect(err.perUserCode).toBe(131047);
+  expect(err.effectiveCode).toBe(131047);
+  expect(err.message).not.toContain('Sensitive message');
 });

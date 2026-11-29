@@ -161,6 +161,9 @@ export default function Contatos() {
                     <div className="name-cell">
                       <div className="avatar pale">{initials}</div>
                       <strong>{displayName}</strong>
+                      {contact.bloqueado && (
+                        <span className="blocked-badge">Bloqueado</span>
+                      )}
                     </div>
                   </td>
                   <td>{contact.telefone}</td>
